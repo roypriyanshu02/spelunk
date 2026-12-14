@@ -2,6 +2,7 @@ import { expect, test, describe, beforeAll, afterAll, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { scanDirectory, SpelunkDB, isUpToDate, runExplain } from "@core";
+import * as parserModule from "../../src/core/parser";
 
 const FIXTURE_DIR = path.resolve("./tests/fixture-scanner-unit");
 const DB_PATH = path.join(FIXTURE_DIR, ".spelunk", "data.db");
@@ -396,6 +397,65 @@ describe("Scanner, Status and Crawler Guards", () => {
       } catch {}
       try {
         fs.unlinkSync(outsideFile);
+      } catch {}
+    }
+  });
+
+  test("should preserve previous exports and imports when parseFile throws on an already-indexed file", async () => {
+    const guardDbPath = path.join(FIXTURE_DIR, ".spelunk", "guard_scan.db");
+    const guardFile = path.join(FIXTURE_DIR, "src", "guarded.ts");
+
+    fs.writeFileSync(
+      guardFile,
+      `import { help } from "@utils/helper";\nexport const guardedExport = 42;\n`,
+    );
+
+    try {
+      await scanDirectory({
+        rootDir: FIXTURE_DIR,
+        dbPath: guardDbPath,
+        silent: true,
+        filesToScan: ["src/guarded.ts"],
+      });
+
+      const dbBefore = new SpelunkDB(guardDbPath);
+      const beforeRecord = dbBefore.getFile("src/guarded.ts");
+      dbBefore.close();
+      expect(beforeRecord?.parsed).toBe(true);
+      expect(beforeRecord?.exports).toContain("guardedExport");
+      expect(beforeRecord?.imports).toContain("@utils/helper");
+
+      // Edit file to change its hash/content and force parseFile to throw
+      fs.writeFileSync(guardFile, `export const broken = (`);
+      const parseSpy = vi
+        .spyOn(parserModule, "parseFile")
+        .mockRejectedValueOnce(new Error("Simulated syntax error"));
+
+      try {
+        await scanDirectory({
+          rootDir: FIXTURE_DIR,
+          dbPath: guardDbPath,
+          silent: true,
+          filesToScan: ["src/guarded.ts"],
+        });
+      } finally {
+        parseSpy.mockRestore();
+      }
+
+      const dbAfter = new SpelunkDB(guardDbPath);
+      try {
+        const afterRecord = dbAfter.getFile("src/guarded.ts");
+        expect(afterRecord).not.toBeNull();
+        expect(afterRecord?.parsed).toBe(false);
+        expect(afterRecord?.reason).toBe("parse error (preserved previous symbols)");
+        expect(afterRecord?.exports).toContain("guardedExport");
+        expect(afterRecord?.imports).toContain("@utils/helper");
+      } finally {
+        dbAfter.close();
+      }
+    } finally {
+      try {
+        fs.unlinkSync(guardFile);
       } catch {}
     }
   });

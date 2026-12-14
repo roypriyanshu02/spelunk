@@ -408,10 +408,12 @@ export async function scanDirectory(options: ScanOptions): Promise<{
       return {
         path: relativePath,
         parsed: false,
-        reason: `parse error: ${err.message}`,
+        reason: existingRecord
+          ? "parse error (preserved previous symbols)"
+          : `parse error: ${err.message}`,
         hash,
-        exports: [],
-        imports: [],
+        exports: existingRecord ? existingRecord.exports : [],
+        imports: existingRecord ? existingRecord.imports : [],
         summary,
         summary_hash: existingRecord?.summary_hash || null,
         mtime: stat.mtime.getTime(),
