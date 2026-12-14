@@ -63,8 +63,8 @@ export function downloadWasmBinary(
   const targetPath = path.join(cacheDir, wasmFilename);
   const expectedHash = wasmChecksums[wasmFilename];
 
-  if (inFlightDownloads.has(wasmFilename)) {
-    return inFlightDownloads.get(wasmFilename)!;
+  if (inFlightDownloads.has(targetPath)) {
+    return inFlightDownloads.get(targetPath)!;
   }
 
   const downloadPromise = (async (): Promise<string | null> => {
@@ -140,10 +140,10 @@ export function downloadWasmBinary(
     }
   })();
 
-  inFlightDownloads.set(wasmFilename, downloadPromise);
+  inFlightDownloads.set(targetPath, downloadPromise);
 
   downloadPromise.finally(() => {
-    inFlightDownloads.delete(wasmFilename);
+    inFlightDownloads.delete(targetPath);
   });
 
   return downloadPromise;

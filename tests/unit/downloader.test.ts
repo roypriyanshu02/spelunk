@@ -244,6 +244,31 @@ describe("downloader", () => {
       expect(res1).toBe(path.join(customDir, wasmFilename));
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
+
+    test("simultaneous calls with different cache dirs resolve independently", async () => {
+      const dir1 = path.join(testTmpDir, "dedup-dir-1");
+      const dir2 = path.join(testTmpDir, "dedup-dir-2");
+      const wasmFilename = "tree-sitter-c.wasm";
+
+      const fetchMock = vi.fn().mockImplementation(async () => ({
+        ok: true,
+        arrayBuffer: async () =>
+          dummyBuffer.buffer.slice(
+            dummyBuffer.byteOffset,
+            dummyBuffer.byteOffset + dummyBuffer.byteLength,
+          ),
+      }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const [res1, res2] = await Promise.all([
+        downloadWasmBinary(wasmFilename, dir1),
+        downloadWasmBinary(wasmFilename, dir2),
+      ]);
+
+      expect(res1).toBe(path.join(dir1, wasmFilename));
+      expect(res2).toBe(path.join(dir2, wasmFilename));
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe("SPELUNK_OFFLINE mode", () => {
