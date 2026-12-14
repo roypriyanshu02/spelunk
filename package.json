@@ -51,12 +51,11 @@
     "typecheck": "tsc --noEmit",
     "format": "oxfmt --write"
   },
-  "dependencies": {},
   "devDependencies": {
     "@types/node": "^26.1.1",
     "ignore": "^7.0.6",
     "js-tiktoken": "^1.0.12",
-    "oxfmt": "^0.59.0",
+    "oxfmt": "^0.82.0",
     "oxlint": "^1.74.0",
     "tree-sitter-wasms": "^0.1.13",
     "tsconfig-paths": "^4.2.0",
