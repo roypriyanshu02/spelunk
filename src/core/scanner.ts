@@ -423,14 +423,18 @@ export async function scanDirectory(options: ScanOptions): Promise<{
   try {
     if (options.filesToScan) {
       for (const p of options.filesToScan) {
-        const rel = p.replace(/\\/g, "/");
+        const full = path.resolve(rootDir, p);
+        const rel = path.relative(rootDir, full).replace(/\\/g, "/");
+        if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
         if (ig.ignores(rel)) continue;
-        const full = path.resolve(rootDir, rel);
-        if (!fs.existsSync(full)) {
-          deletedPaths.push(rel);
-        } else {
+        try {
+          const lstat = fs.lstatSync(full);
+          if (lstat.isSymbolicLink()) continue;
+          if (!isPathContained(resolvedRootDir, full)) continue;
           filesToProcess.push({ fullPath: full, relativePath: rel });
           seenPaths.add(rel);
+        } catch {
+          deletedPaths.push(rel);
         }
       }
     } else {
@@ -705,7 +709,7 @@ export async function isUpToDate(options: {
         const { stdout: statusOut } = await execFilePromise("git", ["status", "--porcelain"], {
           cwd: rootDir,
         });
-        const cleanStatusOut = statusOut.trim();
+        const cleanStatusOut = statusOut.trimEnd();
         if (cleanStatusOut.length > 0) {
           const { stdout: gitRootOut } = await execFilePromise(
             "git",
@@ -713,10 +717,7 @@ export async function isUpToDate(options: {
             { cwd: rootDir },
           );
           const gitRoot = gitRootOut.trim();
-          const lines = cleanStatusOut
-            .split("\n")
-            .map((l) => l.trim())
-            .filter(Boolean);
+          const lines = cleanStatusOut.split(/\r?\n/).filter((l) => l.length >= 4);
           for (const line of lines) {
             const status = line.substring(0, 2);
             const gitRelPath = line.substring(3).trim().replace(/^"|"$/g, "");

@@ -364,4 +364,39 @@ describe("Scanner, Status and Crawler Guards", () => {
       fs.unlinkSync(path.join(FIXTURE_DIR, "src", "importer.ts"));
     }
   });
+
+  test("should reject traversal paths and symlinks in filesToScan", async () => {
+    const secDbPath = path.join(FIXTURE_DIR, ".spelunk", "sec_scan.db");
+    const outsideFile = path.resolve(FIXTURE_DIR, "..", "outside-secret.ts");
+    const symlinkPath = path.join(FIXTURE_DIR, "escape-link.ts");
+    fs.writeFileSync(outsideFile, "export const secret = 'leaked';");
+    try {
+      fs.symlinkSync(outsideFile, symlinkPath);
+    } catch {}
+
+    try {
+      await scanDirectory({
+        rootDir: FIXTURE_DIR,
+        dbPath: secDbPath,
+        silent: true,
+        filesToScan: ["../outside-secret.ts", "escape-link.ts", "src/main.ts"],
+      });
+
+      const db = new SpelunkDB(secDbPath);
+      try {
+        expect(db.getFile("../outside-secret.ts")).toBeNull();
+        expect(db.getFile("escape-link.ts")).toBeNull();
+        expect(db.getFile("src/main.ts")).not.toBeNull();
+      } finally {
+        db.close();
+      }
+    } finally {
+      try {
+        fs.unlinkSync(symlinkPath);
+      } catch {}
+      try {
+        fs.unlinkSync(outsideFile);
+      } catch {}
+    }
+  });
 });
