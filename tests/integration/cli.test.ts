@@ -1,6 +1,8 @@
 import { expect, test, describe, vi, beforeAll, afterAll } from "vitest";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { scanDirectory, runCliCommandWithContext } from "@core";
 
 import { findCommand } from "../../src/commands/find";
@@ -157,7 +159,14 @@ describe("CLI Wrapper Scripts and Engine Integration", () => {
       expect.objectContaining({ format: "json" }),
       ["valid-arg"],
     );
-    expect(logs).toContain(JSON.stringify({ some: "data" }, null, 2));
+    const parsedLog = JSON.parse(logs[0]);
+    expect(parsedLog).toMatchObject({
+      some: "data",
+      _meta: {
+        refreshedFiles: expect.any(Number),
+        stale: expect.any(Boolean),
+      },
+    });
     expect(exitCode).toBeNull();
   });
 
@@ -325,28 +334,39 @@ describe("CLI Wrapper Scripts and Engine Integration", () => {
   });
 
   test("should output warning when calling a query command on a stale database", async () => {
-    fs.writeFileSync(path.join(FIXTURE_DIR, "stale.ts"), "export const x = 1;");
+    const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), "spelunk-stale-test-"));
+    const nonGitDbPath = path.join(nonGitDir, ".spelunk", "data.db");
 
-    const validate = () => true;
-    const execute = () => "success";
-    const formatMarkdown = () => "markdown";
+    try {
+      fs.writeFileSync(path.join(nonGitDir, "file.ts"), "export const hello = 1;\n");
+      await scanDirectory({ rootDir: nonGitDir, dbPath: nonGitDbPath, silent: true });
 
-    const { errors, exitCode } = await runMockCli(
-      {
-        name: "find",
-        options: {
-          dir: { type: "string" },
+      fs.writeFileSync(path.join(nonGitDir, "stale.ts"), "export const x = 1;");
+
+      const validate = () => true;
+      const execute = () => ({ ok: true });
+      const formatMarkdown = () => "markdown";
+
+      const { logs, errors, exitCode } = await runMockCli(
+        {
+          name: "find",
+          options: {
+            dir: { type: "string" },
+          },
+          validate,
+          execute,
+          formatMarkdown,
         },
-        validate,
-        execute,
-        formatMarkdown,
-      },
-      ["--dir", FIXTURE_DIR],
-    );
+        ["--dir", nonGitDir, "--format", "json"],
+        { SPELUNK_DB_PATH: nonGitDbPath },
+      );
 
-    expect(errors.join("\n")).toContain("Warning: Cached index is out-of-date");
-    expect(exitCode).toBeNull();
-    fs.unlinkSync(path.join(FIXTURE_DIR, "stale.ts"));
+      expect(errors.join("\n")).toContain("Warning: Cached index is out-of-date");
+      expect(JSON.parse(logs[0])._meta).toEqual({ refreshedFiles: 0, stale: true });
+      expect(exitCode).toBeNull();
+    } finally {
+      fs.rmSync(nonGitDir, { recursive: true, force: true });
+    }
   });
 
   test("should handle global CLI flags: --no-download, --force-fallback, --clear-wasm-cache", async () => {
@@ -377,5 +397,50 @@ describe("CLI Wrapper Scripts and Engine Integration", () => {
     const { logs, exitCode } = await runMockCli(testCmd, ["--clear-wasm-cache"], {});
     expect(logs).toContain("[spelunk] WASM cache cleared.");
     expect(exitCode).toBe(0);
+  });
+
+  test("lazy auto-heal: find --format json immediately reflects edited file in git repo", async () => {
+    const gitFixtureDir = path.resolve("./tests/fixture-cli-autoheal");
+    const gitDbPath = path.join(gitFixtureDir, ".spelunk", "data.db");
+    fs.rmSync(gitFixtureDir, { recursive: true, force: true });
+    fs.mkdirSync(gitFixtureDir, { recursive: true });
+
+    try {
+      execFileSync("git", ["init"], { cwd: gitFixtureDir });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: gitFixtureDir });
+      execFileSync("git", ["config", "user.name", "Test User"], { cwd: gitFixtureDir });
+
+      fs.writeFileSync(
+        path.join(gitFixtureDir, "module.ts"),
+        "export const initialAutoHealSymbol = 1;\n",
+      );
+      execFileSync("git", ["add", "module.ts"], { cwd: gitFixtureDir });
+      execFileSync("git", ["commit", "-m", "initial commit"], { cwd: gitFixtureDir });
+
+      await scanDirectory({ rootDir: gitFixtureDir, dbPath: gitDbPath, silent: true });
+
+      // Edit file without re-running scan
+      fs.writeFileSync(
+        path.join(gitFixtureDir, "module.ts"),
+        "export const editedAutoHealSymbol = 2;\n",
+      );
+
+      const { logs, errors, exitCode } = await runMockCli(
+        findCommand,
+        ["--dir", gitFixtureDir, "--format", "json", "editedAutoHealSymbol"],
+        { SPELUNK_DB_PATH: gitDbPath },
+      );
+
+      expect(exitCode).toBeNull();
+      expect(errors).toHaveLength(0);
+      const parsed = JSON.parse(logs.join("\n"));
+      expect(parsed.files.some((f: any) => f.path === "module.ts")).toBe(true);
+      expect(parsed._meta).toEqual({
+        refreshedFiles: 1,
+        stale: false,
+      });
+    } finally {
+      fs.rmSync(gitFixtureDir, { recursive: true, force: true });
+    }
   });
 });
