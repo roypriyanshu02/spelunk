@@ -1,6 +1,8 @@
 import { expect, test, describe, beforeAll, afterAll, vi } from "vitest";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { scanDirectory, SpelunkDB, isUpToDate, runExplain } from "@core";
 import * as parserModule from "../../src/core/parser";
 
@@ -457,6 +459,58 @@ describe("Scanner, Status and Crawler Guards", () => {
       try {
         fs.unlinkSync(guardFile);
       } catch {}
+    }
+  });
+
+  test("should use git-accelerated scan on small diffs and full walk when full=true", async () => {
+    const gitDir = fs.mkdtempSync(path.join(os.tmpdir(), "spelunk-git-accel-"));
+    const gitDbPath = path.join(gitDir, ".spelunk", "data.db");
+
+    try {
+      execFileSync("git", ["init"], { cwd: gitDir });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: gitDir });
+      execFileSync("git", ["config", "user.name", "Test User"], { cwd: gitDir });
+
+      fs.writeFileSync(path.join(gitDir, "a.ts"), "export const a = 1;\n");
+      fs.writeFileSync(path.join(gitDir, "b.ts"), "export const b = 2;\n");
+      fs.writeFileSync(path.join(gitDir, "c.ts"), "export const c = 3;\n");
+      execFileSync("git", ["add", "a.ts", "b.ts", "c.ts"], { cwd: gitDir });
+      execFileSync("git", ["commit", "-m", "initial"], { cwd: gitDir });
+
+      // Initial scan: full walk (3 files)
+      const initialRes = await scanDirectory({
+        rootDir: gitDir,
+        dbPath: gitDbPath,
+        silent: true,
+      });
+      expect(initialRes.fileCount).toBe(3);
+      expect(initialRes.parsedCount).toBe(3);
+
+      // Modify only a.ts and commit
+      fs.writeFileSync(path.join(gitDir, "a.ts"), "export const a = 10;\n");
+      execFileSync("git", ["add", "a.ts"], { cwd: gitDir });
+      execFileSync("git", ["commit", "-m", "update a"], { cwd: gitDir });
+
+      // Accelerated scan: should only process a.ts (fileCount === 1, no full walk)
+      const accelRes = await scanDirectory({
+        rootDir: gitDir,
+        dbPath: gitDbPath,
+        silent: true,
+      });
+      expect(accelRes.fileCount).toBe(1);
+      expect(accelRes.parsedCount).toBe(1);
+
+      // Clean repo with full=true: should perform full walk (fileCount === 3)
+      const fullRes = await scanDirectory({
+        rootDir: gitDir,
+        dbPath: gitDbPath,
+        silent: true,
+        full: true,
+      });
+      expect(fullRes.fileCount).toBe(3);
+      expect(fullRes.unchangedCount).toBe(3);
+    } finally {
+      fs.rmSync(gitDir, { recursive: true, force: true });
     }
   });
 });

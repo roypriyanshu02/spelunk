@@ -20,6 +20,7 @@ export const scanCommand = {
   options: {
     concurrency: { type: "string" },
     watch: { type: "boolean", short: "w" },
+    full: { type: "boolean" },
   },
   validate: (opts: any) => {
     if (opts.concurrency) {
@@ -35,10 +36,11 @@ export const scanCommand = {
     const concurrency = opts.concurrency ? parseInt(opts.concurrency, 10) : undefined;
     const offline = opts["no-download"];
     const forceFallback = opts["force-fallback"];
+    const full = opts.full;
     if (opts.watch) {
       return watchDirectory({ rootDir, dbPath, concurrency, offline, forceFallback });
     }
-    return scanDirectory({ rootDir, dbPath, concurrency, offline, forceFallback });
+    return scanDirectory({ rootDir, dbPath, concurrency, offline, forceFallback, full });
   },
   formatMarkdown: (res: any) => {
     const duration = res.metrics ? `${(res.metrics.durationMs / 1000).toFixed(2)}s` : "N/A";

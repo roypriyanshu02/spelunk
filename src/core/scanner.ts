@@ -188,6 +188,20 @@ export interface ScanOptions {
   offline?: boolean;
   forceFallback?: boolean;
   filesToScan?: string[];
+  full?: boolean;
+}
+
+async function computeIgnoreHash(rootDir: string): Promise<string> {
+  const hash = crypto.createHash("sha256");
+  for (const fileName of [".gitignore", ".spelunkignore"]) {
+    try {
+      const content = await fs.promises.readFile(path.join(rootDir, fileName), "utf-8");
+      hash.update(`${fileName}:${content}\n`);
+    } catch {
+      hash.update(`${fileName}:<missing>\n`);
+    }
+  }
+  return hash.digest("hex");
 }
 
 export async function scanDirectory(options: ScanOptions): Promise<{
@@ -264,11 +278,78 @@ export async function scanDirectory(options: ScanOptions): Promise<{
   // Always ignore .git, node_modules, secrets, and Spelunk's own db
   ig.add(DEFAULT_IGNORES);
 
+  const fileStatsMap = db.getFileStatsMap();
+  const currentIgnoreHash = await computeIgnoreHash(rootDir);
+
+  let effectiveFilesToScan = options.filesToScan;
+  if (!effectiveFilesToScan && !options.full && lastScanStatus === "completed") {
+    const lastGitCommit = db.getMetadata("lastGitCommit");
+    const lastIgnoreHash = db.getMetadata("ignoreHash");
+    if (
+      lastGitCommit &&
+      /^[a-f0-9]{40}$/i.test(lastGitCommit) &&
+      lastIgnoreHash === currentIgnoreHash
+    ) {
+      try {
+        await execFilePromise("git", ["rev-parse", "--is-inside-work-tree"], { cwd: rootDir });
+        const { stdout: gitRootOut } = await execFilePromise(
+          "git",
+          ["rev-parse", "--show-toplevel"],
+          { cwd: rootDir },
+        );
+        const gitRoot = gitRootOut.trim();
+        const changedSet = new Set<string>();
+
+        const { stdout: diffOut } = await execFilePromise(
+          "git",
+          ["diff", "--name-only", lastGitCommit, "HEAD"],
+          { cwd: rootDir },
+        );
+        for (const line of diffOut.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          const absPath = path.resolve(gitRoot, trimmed);
+          if (isPathContained(resolvedRootDir, absPath)) {
+            const rel = path.relative(rootDir, absPath).replace(/\\/g, "/");
+            if (rel && rel !== ".spelunk" && !rel.startsWith(".spelunk/")) {
+              changedSet.add(rel);
+            }
+          }
+        }
+
+        const { stdout: statusOut } = await execFilePromise(
+          "git",
+          ["status", "--porcelain", "-uall"],
+          { cwd: rootDir },
+        );
+        for (const line of statusOut.split(/\r?\n/)) {
+          if (line.length < 4) continue;
+          const rawPath = line.substring(3).trim();
+          const parts = rawPath.includes(" -> ") ? rawPath.split(" -> ") : [rawPath];
+          for (const p of parts) {
+            const cleanPath = p.trim().replace(/^"|"$/g, "");
+            if (!cleanPath) continue;
+            const absPath = path.resolve(gitRoot, cleanPath);
+            if (isPathContained(resolvedRootDir, absPath)) {
+              const rel = path.relative(rootDir, absPath).replace(/\\/g, "/");
+              if (rel && rel !== ".spelunk" && !rel.startsWith(".spelunk/")) {
+                changedSet.add(rel);
+              }
+            }
+          }
+        }
+
+        effectiveFilesToScan = Array.from(changedSet);
+      } catch {
+        // Fall back to full walk if git acceleration fails
+      }
+    }
+  }
+
   const seenRealPaths = new Set<string>();
   const seenPaths = new Set<string>();
-  if (options.filesToScan) {
-    const allDbPaths = db.getAllPaths();
-    for (const p of allDbPaths) {
+  if (effectiveFilesToScan) {
+    for (const p of fileStatsMap.keys()) {
       seenPaths.add(p);
     }
   }
@@ -310,19 +391,26 @@ export async function scanDirectory(options: ScanOptions): Promise<{
       return null;
     }
 
-    const existingRecord = db.getFile(relativePath);
-    const summary = existingRecord?.summary || null;
+    const existingStats = fileStatsMap.get(relativePath);
+    let existingRecord: FileRecord | null | undefined;
+    const getExistingRecord = () => {
+      if (existingRecord === undefined) {
+        existingRecord = existingStats ? db.getFile(relativePath) : null;
+      }
+      return existingRecord;
+    };
 
     if (
-      existingRecord &&
-      existingRecord.size === stat.size &&
-      existingRecord.mtime === stat.mtime.getTime()
+      existingStats &&
+      existingStats.size === stat.size &&
+      existingStats.mtime === stat.mtime.getTime()
     ) {
       unchangedCount++;
       return null;
     }
 
     if (stat.size > MAX_FILE_SIZE) {
+      const rec = getExistingRecord();
       const hash = `${stat.size}-${stat.mtime.getTime()}`;
       skippedCount++;
       return {
@@ -331,8 +419,8 @@ export async function scanDirectory(options: ScanOptions): Promise<{
         reason: "exceeds size limit",
         exports: [],
         imports: [],
-        summary,
-        summary_hash: existingRecord?.summary_hash || null,
+        summary: rec?.summary || null,
+        summary_hash: rec?.summary_hash || null,
         hash,
         mtime: stat.mtime.getTime(),
         size: stat.size,
@@ -343,6 +431,7 @@ export async function scanDirectory(options: ScanOptions): Promise<{
     try {
       buffer = await fs.promises.readFile(fullPath);
     } catch (err: any) {
+      const rec = getExistingRecord();
       skippedCount++;
       return {
         path: relativePath,
@@ -350,8 +439,8 @@ export async function scanDirectory(options: ScanOptions): Promise<{
         reason: `read error: ${err.message}`,
         exports: [],
         imports: [],
-        summary,
-        summary_hash: existingRecord?.summary_hash || null,
+        summary: rec?.summary || null,
+        summary_hash: rec?.summary_hash || null,
         mtime: stat.mtime.getTime(),
         size: stat.size,
       };
@@ -361,6 +450,7 @@ export async function scanDirectory(options: ScanOptions): Promise<{
     const isBinary = buffer.subarray(0, 1024).includes(0);
 
     if (isBinary) {
+      const rec = getExistingRecord();
       const hash = `${stat.size}-${stat.mtime.getTime()}`;
       skippedCount++;
       return {
@@ -369,8 +459,8 @@ export async function scanDirectory(options: ScanOptions): Promise<{
         reason: "binary file",
         exports: [],
         imports: [],
-        summary,
-        summary_hash: existingRecord?.summary_hash || null,
+        summary: rec?.summary || null,
+        summary_hash: rec?.summary_hash || null,
         hash,
         mtime: stat.mtime.getTime(),
         size: stat.size,
@@ -380,10 +470,13 @@ export async function scanDirectory(options: ScanOptions): Promise<{
     const content = buffer.toString("utf-8");
     const hash = crypto.createHash("sha256").update(buffer).digest("hex");
 
-    if (existingRecord && existingRecord.hash === hash) {
+    if (existingStats && existingStats.hash === hash) {
       unchangedCount++;
       return null;
     }
+
+    const rec = getExistingRecord();
+    const summary = rec?.summary || null;
 
     try {
       const { imports, exports } = await parseFile(fullPath, content, {
@@ -399,7 +492,7 @@ export async function scanDirectory(options: ScanOptions): Promise<{
         imports,
         exports,
         summary,
-        summary_hash: existingRecord?.summary_hash || null,
+        summary_hash: rec?.summary_hash || null,
         mtime: stat.mtime.getTime(),
         size: stat.size,
       };
@@ -408,14 +501,14 @@ export async function scanDirectory(options: ScanOptions): Promise<{
       return {
         path: relativePath,
         parsed: false,
-        reason: existingRecord
+        reason: rec
           ? "parse error (preserved previous symbols)"
           : `parse error: ${err.message}`,
         hash,
-        exports: existingRecord ? existingRecord.exports : [],
-        imports: existingRecord ? existingRecord.imports : [],
+        exports: rec ? rec.exports : [],
+        imports: rec ? rec.imports : [],
         summary,
-        summary_hash: existingRecord?.summary_hash || null,
+        summary_hash: rec?.summary_hash || null,
         mtime: stat.mtime.getTime(),
         size: stat.size,
       };
@@ -423,8 +516,8 @@ export async function scanDirectory(options: ScanOptions): Promise<{
   }
 
   try {
-    if (options.filesToScan) {
-      for (const p of options.filesToScan) {
+    if (effectiveFilesToScan) {
+      for (const p of effectiveFilesToScan) {
         const full = path.resolve(rootDir, p);
         const rel = path.relative(rootDir, full).replace(/\\/g, "/");
         if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
@@ -433,6 +526,7 @@ export async function scanDirectory(options: ScanOptions): Promise<{
           const lstat = fs.lstatSync(full);
           if (lstat.isSymbolicLink()) continue;
           if (!isPathContained(resolvedRootDir, full)) continue;
+          fileCount++;
           filesToProcess.push({ fullPath: full, relativePath: rel });
           seenPaths.add(rel);
         } catch {
@@ -488,7 +582,7 @@ export async function scanDirectory(options: ScanOptions): Promise<{
     }
 
     // Prune stale records
-    if (options.filesToScan) {
+    if (effectiveFilesToScan) {
       if (deletedPaths.length > 0) {
         db.deleteFiles(deletedPaths);
       }
@@ -504,6 +598,7 @@ export async function scanDirectory(options: ScanOptions): Promise<{
     db.setMetadata("rootDir", rootDir);
 
     db.setMetadata("lastScanTime", new Date().toISOString());
+    db.setMetadata("ignoreHash", currentIgnoreHash);
 
     // Save last git commit if in a git repository
     try {
@@ -641,10 +736,11 @@ export async function isUpToDate(options: {
       return { upToDate: false, reason: `Last scan status is '${lastScanStatus || "unknown"}'.` };
     }
 
+    const statsMap = db.getFileStatsMap();
     const dbFiles = new Map<string, { size: number; mtime: number }>();
-    for (const f of db.getAllFiles()) {
-      if (typeof f.size === "number" && typeof f.mtime === "number") {
-        dbFiles.set(f.path, { size: f.size, mtime: f.mtime });
+    for (const [filePath, s] of statsMap.entries()) {
+      if (typeof s.size === "number" && typeof s.mtime === "number") {
+        dbFiles.set(filePath, { size: s.size, mtime: s.mtime });
       }
     }
 
