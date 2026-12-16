@@ -293,4 +293,32 @@ describe("SpelunkDB", () => {
       expect(() => db.search(q)).not.toThrow();
     }
   });
+
+  test("should return file stats map without parsing JSON columns", () => {
+    db.upsertFiles([
+      {
+        path: "stats_a.ts",
+        parsed: true,
+        hash: "ha",
+        exports: ["A"],
+        imports: ["./b"],
+        mtime: 1000,
+        size: 128,
+      },
+      {
+        path: "stats_b.ts",
+        parsed: true,
+        hash: "hb",
+        exports: ["B"],
+        imports: [],
+        mtime: 2000,
+        size: 256,
+      },
+    ]);
+
+    const statsMap = db.getFileStatsMap();
+    expect(statsMap.size).toBe(2);
+    expect(statsMap.get("stats_a.ts")).toEqual({ mtime: 1000, size: 128, hash: "ha" });
+    expect(statsMap.get("stats_b.ts")).toEqual({ mtime: 2000, size: 256, hash: "hb" });
+  });
 });

@@ -15,6 +15,12 @@ export interface FileRecord {
   size?: number | null;
 }
 
+export interface FileStats {
+  mtime: number | null;
+  size: number | null;
+  hash: string | null;
+}
+
 export interface GraphNode extends FileRecord {
   rank: number;
 }
@@ -43,6 +49,7 @@ export class SpelunkDB {
   private deleteFileImportsStmt: StatementSync;
   private insertFileImportStmt: StatementSync;
   private getAllFilesWithoutSummaryStmt: StatementSync;
+  private getFileStatsStmt: StatementSync;
 
   constructor(dbPath: string = ".spelunk/data.db") {
     const dir = path.dirname(dbPath);
@@ -208,6 +215,7 @@ export class SpelunkDB {
     this.getAllFilesWithoutSummaryStmt = this.db.prepare(
       "SELECT path, parsed, reason, hash, exports, imports, mtime, size FROM files;",
     );
+    this.getFileStatsStmt = this.db.prepare("SELECT path, mtime, size, hash FROM files;");
   }
 
   private init() {
@@ -375,6 +383,25 @@ export class SpelunkDB {
   getAllPaths(): string[] {
     const rows = this.getAllPathsStmt.all() as any[];
     return rows.map((row) => row.path);
+  }
+
+  /** Returns a map of relative path to file stats (mtime, size, hash) without parsing JSON columns. */
+  getFileStatsMap(): Map<string, FileStats> {
+    const rows = this.getFileStatsStmt.all() as Array<{
+      path: string;
+      mtime: number | null;
+      size: number | null;
+      hash: string | null;
+    }>;
+    const map = new Map<string, FileStats>();
+    for (const row of rows) {
+      map.set(row.path, {
+        mtime: row.mtime,
+        size: row.size,
+        hash: row.hash,
+      });
+    }
+    return map;
   }
 
   /** Searches indexed files and symbols using FTS or LIKE matching. */
