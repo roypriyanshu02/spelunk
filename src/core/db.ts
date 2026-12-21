@@ -1,6 +1,7 @@
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
+import type { SymbolInfo } from "./parser";
 
 export interface FileRecord {
   path: string;
@@ -9,6 +10,7 @@ export interface FileRecord {
   hash?: string | null;
   exports: string[];
   imports: string[];
+  symbols?: SymbolInfo[];
   summary?: string | null;
   summary_hash?: string | null;
   mtime?: number | null;
@@ -73,29 +75,30 @@ export class SpelunkDB {
     this.init();
 
     this.upsertStmt = this.db.prepare(`
-      INSERT INTO files (path, parsed, reason, hash, exports, imports, summary, summary_hash, mtime, size)
-      VALUES ($path, $parsed, $reason, $hash, $exports, $imports, $summary, $summary_hash, $mtime, $size)
+      INSERT INTO files (path, parsed, reason, hash, exports, imports, symbols, summary, summary_hash, mtime, size)
+      VALUES ($path, $parsed, $reason, $hash, $exports, $imports, $symbols, $summary, $summary_hash, $mtime, $size)
       ON CONFLICT(path) DO UPDATE SET
         parsed = excluded.parsed,
         reason = excluded.reason,
         hash = excluded.hash,
         exports = excluded.exports,
         imports = excluded.imports,
+        symbols = excluded.symbols,
         summary = excluded.summary,
         summary_hash = excluded.summary_hash,
         mtime = excluded.mtime,
         size = excluded.size;
     `);
     this.getFileStmt = this.db.prepare(`
-      SELECT path, parsed, reason, hash, exports, imports, summary, summary_hash, mtime, size
+      SELECT path, parsed, reason, hash, exports, imports, symbols, summary, summary_hash, mtime, size
       FROM files WHERE path = ?;
     `);
     this.getAllFilesStmt = this.db.prepare(`
-      SELECT path, parsed, reason, hash, exports, imports, summary, summary_hash, mtime, size
+      SELECT path, parsed, reason, hash, exports, imports, symbols, summary, summary_hash, mtime, size
       FROM files;
     `);
     this.searchFtsStmt = this.db.prepare(`
-      SELECT path, parsed, reason, hash, exports, imports, summary, summary_hash, mtime, size
+      SELECT path, parsed, reason, hash, exports, imports, symbols, summary, summary_hash, mtime, size
       FROM files
       WHERE path IN (SELECT path FROM files_fts WHERE files_fts MATCH $ftsQuery)
       LIMIT $limit OFFSET $offset;
@@ -106,7 +109,7 @@ export class SpelunkDB {
       WHERE path IN (SELECT path FROM files_fts WHERE files_fts MATCH $ftsQuery);
     `);
     this.searchLikeStmt = this.db.prepare(`
-      SELECT path, parsed, reason, hash, exports, imports, summary, summary_hash, mtime, size
+      SELECT path, parsed, reason, hash, exports, imports, symbols, summary, summary_hash, mtime, size
       FROM files
       WHERE path LIKE $likeQuery 
          OR EXISTS (SELECT 1 FROM file_exports WHERE file_path = files.path AND name LIKE $likeQuery)
@@ -136,7 +139,7 @@ export class SpelunkDB {
         JOIN dependency_chain dc ON i.file_path = dc.path
         WHERE dc.depth < $maxDepth AND instr(dc.path_str, ',' || i.imported_path || ',') = 0
       )
-      SELECT f.path, f.parsed, f.reason, f.hash, f.exports, f.imports, f.summary, f.summary_hash, f.mtime, f.size, MIN(dc.depth) as rank
+      SELECT f.path, f.parsed, f.reason, f.hash, f.exports, f.imports, f.symbols, f.summary, f.summary_hash, f.mtime, f.size, MIN(dc.depth) as rank
       FROM dependency_chain dc
       JOIN files f ON f.path = dc.path
       GROUP BY f.path
@@ -171,7 +174,7 @@ export class SpelunkDB {
         JOIN dependency_chain dc ON i.imported_path = dc.path
         WHERE dc.depth < $maxDepth AND instr(dc.path_str, ',' || i.file_path || ',') = 0
       )
-      SELECT f.path, f.parsed, f.reason, f.hash, f.exports, f.imports, f.summary, f.summary_hash, f.mtime, f.size, MIN(dc.depth) as rank
+      SELECT f.path, f.parsed, f.reason, f.hash, f.exports, f.imports, f.symbols, f.summary, f.summary_hash, f.mtime, f.size, MIN(dc.depth) as rank
       FROM dependency_chain dc
       JOIN files f ON f.path = dc.path
       GROUP BY f.path
@@ -213,7 +216,7 @@ export class SpelunkDB {
       "INSERT OR IGNORE INTO file_imports (file_path, imported_path) VALUES (?, ?);",
     );
     this.getAllFilesWithoutSummaryStmt = this.db.prepare(
-      "SELECT path, parsed, reason, hash, exports, imports, mtime, size FROM files;",
+      "SELECT path, parsed, reason, hash, exports, imports, symbols, mtime, size FROM files;",
     );
     this.getFileStatsStmt = this.db.prepare("SELECT path, mtime, size, hash FROM files;");
   }
@@ -227,6 +230,7 @@ export class SpelunkDB {
         hash TEXT,
         exports TEXT, -- JSON array of strings
         imports TEXT, -- JSON array of strings
+        symbols TEXT, -- JSON array of { name, kind, line }
         summary TEXT,
         summary_hash TEXT,
         mtime INTEGER,
@@ -283,6 +287,11 @@ export class SpelunkDB {
         INSERT INTO files_fts(path, exports, imports) VALUES (new.path, new.exports, new.imports);
       END;
     `);
+    try {
+      this.db.exec("ALTER TABLE files ADD COLUMN symbols TEXT;");
+    } catch {
+      // Column already exists
+    }
   }
 
   /** Runs callback inside a SQLite transaction block. */
@@ -322,6 +331,7 @@ export class SpelunkDB {
           $hash: record.hash || null,
           $exports: JSON.stringify(record.exports),
           $imports: JSON.stringify(record.imports),
+          $symbols: record.symbols ? JSON.stringify(record.symbols) : null,
           $summary: record.summary || null,
           $summary_hash: record.summary_hash || null,
           $mtime: record.mtime ?? null,
@@ -351,7 +361,7 @@ export class SpelunkDB {
 
   /** Converts a database row to a FileRecord object. */
   private mapRow(row: any): FileRecord {
-    return {
+    const record: FileRecord = {
       path: row.path,
       parsed: row.parsed === 1,
       reason: row.reason,
@@ -363,6 +373,29 @@ export class SpelunkDB {
       mtime: row.mtime,
       size: row.size,
     };
+    if (row.symbols) {
+      record.symbols = JSON.parse(row.symbols);
+    }
+    return record;
+  }
+
+  /** Returns distinct file paths whose raw import specifiers match any of the given terms. */
+  getImportersByRawSpecifier(terms: string[]): string[] {
+    if (terms.length === 0) return [];
+    const uniqueTerms = Array.from(new Set(terms.filter(Boolean)));
+    if (uniqueTerms.length === 0) return [];
+    const stmt = this.db.prepare(
+      "SELECT DISTINCT file_path FROM file_raw_imports WHERE name LIKE ? ESCAPE '\\';",
+    );
+    const result = new Set<string>();
+    for (const term of uniqueTerms) {
+      const escaped = term.replace(/[%_]/g, "\\$&");
+      const rows = stmt.all(`%${escaped}%`) as Array<{ file_path: string }>;
+      for (const row of rows) {
+        result.add(row.file_path);
+      }
+    }
+    return Array.from(result);
   }
 
   /** Gets a file record by relative path. */

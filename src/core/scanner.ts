@@ -479,7 +479,7 @@ export async function scanDirectory(options: ScanOptions): Promise<{
     const summary = rec?.summary || null;
 
     try {
-      const { imports, exports } = await parseFile(fullPath, content, {
+      const { imports, exports, symbols } = await parseFile(fullPath, content, {
         wasmDir: options.wasmDir,
         offline: options.offline,
         forceFallback: options.forceFallback,
@@ -491,6 +491,7 @@ export async function scanDirectory(options: ScanOptions): Promise<{
         hash,
         imports,
         exports,
+        symbols,
         summary,
         summary_hash: rec?.summary_hash || null,
         mtime: stat.mtime.getTime(),
@@ -507,6 +508,7 @@ export async function scanDirectory(options: ScanOptions): Promise<{
         hash,
         exports: rec ? rec.exports : [],
         imports: rec ? rec.imports : [],
+        symbols: rec?.symbols,
         summary,
         summary_hash: rec?.summary_hash || null,
         mtime: stat.mtime.getTime(),
@@ -582,17 +584,28 @@ export async function scanDirectory(options: ScanOptions): Promise<{
     }
 
     // Prune stale records
+    let removedPaths: string[] = [];
     if (effectiveFilesToScan) {
       if (deletedPaths.length > 0) {
         db.deleteFiles(deletedPaths);
+        removedPaths = deletedPaths;
+        for (const d of deletedPaths) {
+          seenPaths.delete(d);
+        }
       }
     } else {
       const allPaths = db.getAllPaths();
       const toDelete = allPaths.filter((filePath) => !seenPaths.has(filePath));
       if (toDelete.length > 0) {
         db.deleteFiles(toDelete);
+        removedPaths = toDelete;
       }
     }
+
+    const addedPaths = recordsToUpsert
+      .filter((r) => !fileStatsMap.has(r.path))
+      .map((r) => r.path);
+    const changedTopologyPaths = [...addedPaths, ...removedPaths];
 
     // Save rootDir in DB metadata
     db.setMetadata("rootDir", rootDir);
@@ -611,7 +624,7 @@ export async function scanDirectory(options: ScanOptions): Promise<{
     }
 
     // Incremental dependency graph update
-    if (recordsToUpsert.length > 0) {
+    if (recordsToUpsert.length > 0 || changedTopologyPaths.length > 0) {
       const configLoaderResult = loadConfig(rootDir);
       const matchPath =
         configLoaderResult.resultType === "success"
@@ -674,7 +687,44 @@ export async function scanDirectory(options: ScanOptions): Promise<{
         importsMap.set(f.path, resolved);
       }
 
-      db.updateFilesImports(importsMap);
+      // Reverse-edge invalidation: re-resolve existing importers whose raw import specifier
+      // matches an added, deleted, or renamed file's path/basename.
+      if (changedTopologyPaths.length > 0) {
+        const matchTerms: string[] = [];
+        for (const p of changedTopologyPaths) {
+          const ext = path.extname(p);
+          const base = path.basename(p, ext);
+          if (base) {
+            matchTerms.push(base);
+          }
+          if (base === "index") {
+            const parentDir = path.basename(path.dirname(p));
+            if (parentDir && parentDir !== ".") {
+              matchTerms.push(parentDir);
+            }
+          }
+        }
+
+        const removedSet = new Set(removedPaths);
+        const affectedImporters = db.getImportersByRawSpecifier(matchTerms);
+        for (const importerPath of affectedImporters) {
+          if (importsMap.has(importerPath) || removedSet.has(importerPath)) continue;
+          const importerRecord = db.getFile(importerPath);
+          if (!importerRecord) continue;
+          const resolved: string[] = [];
+          for (const imp of importerRecord.imports) {
+            const resPath = resolveImport(importerPath, imp);
+            if (resPath) {
+              resolved.push(resPath);
+            }
+          }
+          importsMap.set(importerPath, resolved);
+        }
+      }
+
+      if (importsMap.size > 0) {
+        db.updateFilesImports(importsMap);
+      }
     }
 
     const durationMs = performance.now() - startTime;
