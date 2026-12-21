@@ -1,5 +1,48 @@
 import Parser from "web-tree-sitter";
 
+export interface SymbolInfo {
+  name: string;
+  kind: string;
+  line: number;
+}
+
+function addSymbol(
+  exports: string[],
+  symbols: SymbolInfo[],
+  name: string,
+  kind: string,
+  node: Parser.SyntaxNode,
+) {
+  exports.push(name);
+  symbols.push({
+    name,
+    kind,
+    line: node.startPosition.row + 1,
+  });
+}
+
+function mapJsDeclarationKind(nodeType: string): string {
+  switch (nodeType) {
+    case "function_declaration":
+    case "generator_function_declaration":
+      return "function";
+    case "class_declaration":
+    case "abstract_class_declaration":
+      return "class";
+    case "interface_declaration":
+      return "interface";
+    case "type_alias_declaration":
+      return "type";
+    case "enum_declaration":
+      return "enum";
+    case "module":
+    case "internal_module":
+      return "module";
+    default:
+      return nodeType.replace(/_declaration$/, "");
+  }
+}
+
 const RUBY_IMPORT_METHODS = new Set(["require", "require_relative", "load", "import"]);
 const JS_EXTENSIONS = new Set([".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"]);
 const PYTHON_EXTENSIONS = new Set([".py", ".pyi", ".pyw"]);
@@ -60,6 +103,7 @@ export function traverse(
 function extractJs(tree: Parser.Tree) {
   const imports: string[] = [];
   const exports: string[] = [];
+  const symbols: SymbolInfo[] = [];
 
   traverse(tree.rootNode, (node) => {
     if (node.type === "import_statement") {
@@ -98,13 +142,21 @@ function extractJs(tree: Parser.Tree) {
             const child = declarationNode.child(i);
             if (child && child.type === "variable_declarator") {
               const nameNode = child.childForFieldName("name");
-              if (nameNode) exports.push(nameNode.text);
+              if (nameNode) addSymbol(exports, symbols, nameNode.text, "variable", child);
             }
           }
         } else {
           const nameNode =
             declarationNode.childForFieldName("name") || declarationNode.namedChild(0);
-          if (nameNode) exports.push(nameNode.text);
+          if (nameNode) {
+            addSymbol(
+              exports,
+              symbols,
+              nameNode.text,
+              mapJsDeclarationKind(declarationNode.type),
+              declarationNode,
+            );
+          }
         }
       }
     }
@@ -112,7 +164,12 @@ function extractJs(tree: Parser.Tree) {
     if (node.type === "export_specifier") {
       const nameNode =
         node.childForFieldName("alias") || node.childForFieldName("name") || node.namedChild(0);
-      if (nameNode) exports.push(nameNode.text);
+      const exportStmt = node.parent?.parent;
+      const isReExport =
+        exportStmt?.type === "export_statement" && !!exportStmt.childForFieldName("source");
+      if (nameNode) {
+        addSymbol(exports, symbols, nameNode.text, isReExport ? "re-export" : "export", node);
+      }
       return false;
     }
 
@@ -123,25 +180,25 @@ function extractJs(tree: Parser.Tree) {
           const right = node.childForFieldName("right");
           if (right) {
             if (right.type === "identifier") {
-              exports.push(right.text);
+              addSymbol(exports, symbols, right.text, "export", node);
             } else if (right.type === "assignment_expression") {
               const deepRight = right.childForFieldName("right");
               if (deepRight && deepRight.type === "identifier") {
-                exports.push(deepRight.text);
+                addSymbol(exports, symbols, deepRight.text, "export", node);
               }
             } else if (
               right.type === "function_expression" ||
               right.type === "function_declaration"
             ) {
               const name = right.childForFieldName("name");
-              if (name) exports.push(name.text);
+              if (name) addSymbol(exports, symbols, name.text, "function", right);
             }
           }
         } else if (left.type === "member_expression") {
           const obj = left.childForFieldName("object");
           const prop = left.childForFieldName("property");
           if (obj && prop && (obj.text === "exports" || obj.text === "module.exports")) {
-            exports.push(prop.text);
+            addSymbol(exports, symbols, prop.text, "export", node);
           }
         }
       }
@@ -157,7 +214,7 @@ function extractJs(tree: Parser.Tree) {
     }
   });
 
-  return { imports, exports };
+  return { imports, exports, symbols };
 }
 
 function extractPython(tree: Parser.Tree) {
@@ -447,8 +504,8 @@ function extractRuby(tree: Parser.Tree) {
 export function extractASTData(
   ext: string,
   tree: Parser.Tree,
-): { imports: string[]; exports: string[] } {
-  let result: { imports: string[]; exports: string[] };
+): { imports: string[]; exports: string[]; symbols: SymbolInfo[] } {
+  let result: { imports: string[]; exports: string[]; symbols?: SymbolInfo[] };
 
   if (JS_EXTENSIONS.has(ext)) {
     result = extractJs(tree);
@@ -474,9 +531,17 @@ export function extractASTData(
     result = { imports: [], exports: [] };
   }
 
+  const seenSymbols = new Map<string, SymbolInfo>();
+  for (const sym of result.symbols || []) {
+    if (!seenSymbols.has(sym.name)) {
+      seenSymbols.set(sym.name, sym);
+    }
+  }
+
   return {
     imports: Array.from(new Set(result.imports)),
     exports: Array.from(new Set(result.exports)),
+    symbols: Array.from(seenSymbols.values()),
   };
 }
 

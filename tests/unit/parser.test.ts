@@ -662,4 +662,33 @@ describe("Parser — AST and Regex Fallbacks", () => {
     expect(typeof clearWasmCache).toBe("function");
     expect(typeof downloadWasmBinary).toBe("function");
   });
+
+  test("extracts symbol kind and line numbers in AST parser", async () => {
+    const code = [
+      "export function createUser() {}",
+      "export class UserService {}",
+      "export interface UserOptions {}",
+      "export type UserId = string;",
+      "export const DEFAULT_ROLE = 'user';",
+      "export { helper } from './helper';",
+    ].join("\n");
+
+    const res = await parseFile("user.ts", code);
+    expect(res.exports).toEqual([
+      "createUser",
+      "UserService",
+      "UserOptions",
+      "UserId",
+      "DEFAULT_ROLE",
+      "helper",
+    ]);
+    expect(res.symbols).toEqual([
+      { name: "createUser", kind: "function", line: 1 },
+      { name: "UserService", kind: "class", line: 2 },
+      { name: "UserOptions", kind: "interface", line: 3 },
+      { name: "UserId", kind: "type", line: 4 },
+      { name: "DEFAULT_ROLE", kind: "variable", line: 5 },
+      { name: "helper", kind: "re-export", line: 6 },
+    ]);
+  });
 });

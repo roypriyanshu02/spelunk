@@ -12,7 +12,8 @@ import {
 } from "./wasm";
 export { getWasmCacheDir, downloadWasmBinary, clearWasmCache } from "./wasm";
 import { isCustomFile, parseCustomFile, parseFallback } from "./custom";
-import { extractASTData, astExtensions } from "./ast";
+import { extractASTData, astExtensions, type SymbolInfo } from "./ast";
+export type { SymbolInfo };
 
 /**
  * Normalizes file extensions for routing to the correct parser.
@@ -44,7 +45,7 @@ export async function parseFile(
   filePath: string,
   content: string,
   options?: { wasmDir?: string; offline?: boolean; forceFallback?: boolean },
-): Promise<{ imports: string[]; exports: string[] }> {
+): Promise<{ imports: string[]; exports: string[]; symbols?: SymbolInfo[] }> {
   if (isCustomFile(filePath)) {
     return parseCustomFile(filePath, content);
   }
