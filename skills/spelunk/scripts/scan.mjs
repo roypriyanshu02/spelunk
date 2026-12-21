@@ -13,7 +13,8 @@ const scanCommand = {
 		watch: {
 			type: "boolean",
 			short: "w"
-		}
+		},
+		full: { type: "boolean" }
 	},
 	validate: (opts) => {
 		if (opts.concurrency) {
@@ -27,6 +28,7 @@ const scanCommand = {
 		const concurrency = opts.concurrency ? parseInt(opts.concurrency, 10) : void 0;
 		const offline = opts["no-download"];
 		const forceFallback = opts["force-fallback"];
+		const full = opts.full;
 		if (opts.watch) return watchDirectory({
 			rootDir,
 			dbPath,
@@ -39,7 +41,8 @@ const scanCommand = {
 			dbPath,
 			concurrency,
 			offline,
-			forceFallback
+			forceFallback,
+			full
 		});
 	},
 	formatMarkdown: (res) => {
