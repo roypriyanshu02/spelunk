@@ -148,7 +148,7 @@ No. Spelunk automatically skips `.env` files, credential patterns, and binary bl
 
 ### What languages does it support?
 
-Spelunk supports any language with a Tree-sitter grammar from `tree-sitter-wasms`. JavaScript, TypeScript, Python, Go, Rust, C/C++, Java, and Ruby work out of the box, with full AST symbol extraction for 40+ languages and major frameworks.
+Spelunk registers 33 Tree-sitter WASM language grammars in `src/core/parser/wasm-grammars.json` (plus the core `tree-sitter.wasm` runtime), with AST symbol extractors for 16 language families (JS/TS/TSX, Python, Go, Rust, JVM, C/C++, C#, Swift, PHP, Ruby, Zig, Lua, Elixir, Solidity, OCaml, and Objective-C). The remaining grammars fall back to regex-based extraction.
 
 ---
 
