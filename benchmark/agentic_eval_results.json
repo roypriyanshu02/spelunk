@@ -1,38 +1,38 @@
 {
-  "timestamp": "2026-07-19T19:46:54.740Z",
+  "timestamp": "2026-12-14T12:00:16.551Z",
   "scenarios": [
     {
       "scenario": "Scenario 1: Find SpelunkDB definition and exports",
       "baseline": {
         "turns": 2,
         "inputTokens": 45,
-        "outputTokens": 1802,
-        "totalTokens": 1847,
-        "durationMs": 4
+        "outputTokens": 1929,
+        "totalTokens": 1974,
+        "durationMs": 6
       },
       "spelunk": {
         "turns": 2,
-        "inputTokens": 201,
-        "outputTokens": 291,
-        "totalTokens": 492,
-        "durationMs": 118
+        "inputTokens": 360,
+        "outputTokens": 480,
+        "totalTokens": 840,
+        "durationMs": 208
       }
     },
     {
       "scenario": "Scenario 2: Find explain.ts dependencies",
       "baseline": {
         "turns": 2,
-        "inputTokens": 111,
-        "outputTokens": 316,
-        "totalTokens": 427,
-        "durationMs": 9
+        "inputTokens": 130,
+        "outputTokens": 334,
+        "totalTokens": 464,
+        "durationMs": 4
       },
       "spelunk": {
         "turns": 1,
         "inputTokens": 11,
-        "outputTokens": 315,
-        "totalTokens": 326,
-        "durationMs": 71
+        "outputTokens": 545,
+        "totalTokens": 556,
+        "durationMs": 85
       }
     },
     {
@@ -42,20 +42,52 @@
         "inputTokens": 6,
         "outputTokens": 559,
         "totalTokens": 565,
-        "durationMs": 0
+        "durationMs": 1
       },
       "spelunk": {
         "turns": 1,
         "inputTokens": 8,
-        "outputTokens": 176,
-        "totalTokens": 184,
-        "durationMs": 71
+        "outputTokens": 199,
+        "totalTokens": 207,
+        "durationMs": 88
+      }
+    },
+    {
+      "scenario": "Scenario 4: Refactor/mutation (rename + move module, uncommitted)",
+      "baseline": {
+        "turns": 2,
+        "inputTokens": 50,
+        "outputTokens": 26,
+        "totalTokens": 76,
+        "durationMs": 7
+      },
+      "spelunk": {
+        "turns": 2,
+        "inputTokens": 246,
+        "outputTokens": 275,
+        "totalTokens": 521,
+        "durationMs": 984
       }
     }
   ],
+  "recallAt5Benchmark": {
+    "questionCount": 16,
+    "grep": {
+      "recallAt5": 100,
+      "precision": 38.2,
+      "totalTokens": 1888,
+      "avgLatencyMs": 4.3
+    },
+    "spelunk": {
+      "recallAt5": 100,
+      "precision": 58.3,
+      "totalTokens": 16007,
+      "avgLatencyMs": 127.4
+    }
+  },
   "summary": {
-    "turnReductionPercent": 20,
-    "tokenReductionPercent": 64.71,
-    "totalTokensSaved": 1837
+    "turnReductionPercent": 14.29,
+    "tokenReductionPercent": 31.02,
+    "totalTokensSaved": 955
   }
 }
