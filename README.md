@@ -43,7 +43,37 @@ Spelunk uses Tree-sitter to parse your codebase and caches files, exports, impor
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-_Evaluated across 17 tasks in the Amar, Express, Requests, Gin, and Ripgrep codebases. For example, querying a class definition (`Router` in Express) takes 77ms and uses 1,632 tokens with Spelunk, compared to 18,000 tokens using sequential file reads. Full metrics are listed in [benchmark/results.json](benchmark/results.json) and agentic LLM evaluation scenarios (showing a 64.7% token reduction and 20% turn reduction) are in [benchmark/agentic_eval_results.json](benchmark/agentic_eval_results.json)._
+_Evaluated across 20 tasks in the Spelunk, Express, Requests, Gin, and Ripgrep codebases (`90.00%` pass rate, `188.55ms` average query duration, `38,696` total tokens). Full metrics are listed in [benchmark/results.json](benchmark/results.json) and agentic evaluation scenarios (showing a `31.0%` average token reduction and `14.3%` turn reduction, including uncommitted refactor/mutation recall) are in [benchmark/agentic_eval_results.json](benchmark/agentic_eval_results.json)._
+
+### 10,000-File Monorepo Incremental Benchmark
+
+Measured on a generated 10,000-file TypeScript git monorepo (`npm run benchmark`):
+
+| Operation                          | Scan Duration | Query + Auto-Heal p50 | Query + Auto-Heal p95 |
+| :--------------------------------- | :------------ | :-------------------- | :-------------------- |
+| **Cold scan (10,000 files)**       | 3,611ms       | —                     | —                     |
+| **1-file edit (git-accelerated)**  | 1,009ms       | 1,054ms               | 1,350ms               |
+| **20-file edit (git-accelerated)** | 891ms         | 1,000ms               | 1,118ms               |
+
+### Real-Question Recall@5 (`grep` vs `spelunk`)
+
+Measured across 16 curated navigation questions on `spelunk` (`npm run eval`):
+
+| Tool        | Recall@5 | Precision | Total Tokens | Avg Latency |
+| :---------- | :------- | :-------- | :----------- | :---------- |
+| **grep**    | 100%     | 38.2%     | 1,888        | 4.3ms       |
+| **spelunk** | 100%     | 58.3%     | 16,007       | 127.4ms     |
+
+_Note: `spelunk` returns structured JSON records (exports, imports, symbol kinds, and line numbers) ranked definition-first above barrel re-exports, achieving higher precision than raw text `grep`._
+
+## Pairing Spelunk with RAG / Embeddings
+
+Spelunk and vector-based RAG / embeddings solve complementary halves of codebase retrieval:
+
+- **Semantic discovery (RAG / embeddings)**: Best for open-ended conceptual queries (_"where do we handle auth retries?"_) where exact symbol names are unknown.
+- **Structural exactness & dependency graph (Spelunk)**: Best for exact symbol definitions, line numbers, barrel-bypassing (`find.mjs`), file outlines (`outline.mjs`), and multi-hop incoming/outgoing import graphs (`deps.mjs`), with automatic git-aware index healing on uncommitted edits.
+
+A strong hybrid workflow uses **RAG** to surface candidate concepts or modules, then hands off to **Spelunk** to trace exact definitions, symbol kinds/lines, and upstream/downstream callers without hallucinated or stale edges.
 
 ## How it compares
 
