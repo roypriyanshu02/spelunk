@@ -49,7 +49,7 @@ const findCommand = {
 		];
 		const rows = res.files.map((f) => {
 			const fileUrl = pathToFileURL(path.resolve(rootDir, f.path)).toString();
-			const exportsStr = f.exports.length > 0 ? f.exports.map((e) => `\`${e}\``).join(", ") : "_None_";
+			const exportsStr = f.symbols && f.symbols.length > 0 ? f.symbols.map((s) => `\`${s.name}\` (L${s.line})`).join(", ") : f.exports.length > 0 ? f.exports.map((e) => `\`${e}\``).join(", ") : "_None_";
 			const summaryStr = f.summary || "_No summary available_";
 			return `| [${f.path}](${fileUrl}) | ${exportsStr} | ${summaryStr} |`;
 		});
