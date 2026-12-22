@@ -50,7 +50,11 @@ export const findCommand = {
     const rows = res.files.map((f: FileRecord) => {
       const fileUrl = pathToFileURL(path.resolve(rootDir, f.path)).toString();
       const exportsStr =
-        f.exports.length > 0 ? f.exports.map((e: string) => `\`${e}\``).join(", ") : "_None_";
+        f.symbols && f.symbols.length > 0
+          ? f.symbols.map((s) => `\`${s.name}\` (L${s.line})`).join(", ")
+          : f.exports.length > 0
+            ? f.exports.map((e: string) => `\`${e}\``).join(", ")
+            : "_None_";
       const summaryStr = f.summary || "_No summary available_";
       return `| [${f.path}](${fileUrl}) | ${exportsStr} | ${summaryStr} |`;
     });

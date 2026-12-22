@@ -1,6 +1,16 @@
 import { expect, test, describe, beforeEach, afterEach } from "vitest";
-import { SpelunkDB, runFind, runOutline, runDeps, runExport, runExplain, runDiff } from "@core";
-import { rmSync } from "node:fs";
+import {
+  SpelunkDB,
+  scanDirectory,
+  runFind,
+  runOutline,
+  runDeps,
+  runExport,
+  runExplain,
+  runDiff,
+} from "@core";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, unlinkSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 const TEST_DB = ".spelunk.query-test.db";
@@ -155,5 +165,85 @@ describe("Query functions", () => {
     await expect(runDiff("src/main.ts", "missing.ts", dbPath)).rejects.toThrow(
       "File not indexed: missing.ts",
     );
+  });
+
+  test("runFind ranks direct definitions above barrel index.ts re-exports and includes line numbers", async () => {
+    const localDb = new SpelunkDB(dbPath);
+    try {
+      localDb.upsertFiles([
+        {
+          path: "src/index.ts",
+          parsed: true,
+          hash: "h-barrel",
+          exports: ["WidgetService"],
+          imports: ["./widget"],
+          symbols: [{ name: "WidgetService", kind: "re-export", line: 1 }],
+        },
+        {
+          path: "src/widget.ts",
+          parsed: true,
+          hash: "h-def",
+          exports: ["WidgetService"],
+          imports: [],
+          symbols: [{ name: "WidgetService", kind: "class", line: 12 }],
+        },
+      ]);
+    } finally {
+      localDb.close();
+    }
+
+    const res = await runFind("WidgetService", dbPath);
+    expect(res.files).toHaveLength(2);
+    expect(res.files[0].path).toBe("src/widget.ts");
+    expect(res.files[0].symbols).toEqual([{ name: "WidgetService", kind: "class", line: 12 }]);
+    expect(res.files[1].path).toBe("src/index.ts");
+  });
+
+  test("scanDirectory invalidates and re-resolves reverse edges when an imported file is added or moved", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "spelunk-reverse-edge-"));
+    const tmpDbPath = path.join(tmpDir, ".spelunk", "data.db");
+
+    try {
+      mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+      writeFileSync(
+        path.join(tmpDir, "src", "main.ts"),
+        "import { x } from './target';\nexport const m = x;\n",
+      );
+      writeFileSync(path.join(tmpDir, "src", "other.ts"), "export const y = 1;\n");
+
+      await scanDirectory({ rootDir: tmpDir, dbPath: tmpDbPath, silent: true });
+
+      const depsBefore = await runDeps(path.join(tmpDir, "src", "main.ts"), "out", 2, tmpDbPath);
+      expect(depsBefore.files).toHaveLength(0);
+
+      writeFileSync(path.join(tmpDir, "src", "target.ts"), "export const x = 42;\n");
+      await scanDirectory({
+        rootDir: tmpDir,
+        dbPath: tmpDbPath,
+        silent: true,
+        filesToScan: ["src/target.ts"],
+      });
+
+      const depsAfterAdd = await runDeps(path.join(tmpDir, "src", "main.ts"), "out", 2, tmpDbPath);
+      expect(depsAfterAdd.files.map((f) => f.path)).toEqual(["src/target.ts"]);
+
+      unlinkSync(path.join(tmpDir, "src", "target.ts"));
+      await scanDirectory({
+        rootDir: tmpDir,
+        dbPath: tmpDbPath,
+        silent: true,
+        filesToScan: ["src/target.ts"],
+      });
+
+      const depsAfterDelete = await runDeps(
+        path.join(tmpDir, "src", "main.ts"),
+        "out",
+        2,
+        tmpDbPath,
+      );
+      expect(depsAfterDelete.files).toHaveLength(0);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

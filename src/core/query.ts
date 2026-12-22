@@ -1,4 +1,4 @@
-import { SpelunkDB } from "./db";
+import { SpelunkDB, type FileRecord } from "./db";
 import { isPathContained } from "./commands";
 import path from "node:path";
 import fs from "node:fs";
@@ -27,13 +27,46 @@ function resolveRelativePath(db: SpelunkDB, targetPath: string): string {
   return relative;
 }
 
+const BARREL_PATH_RE = /(^|\/)index\.[jt]sx?$/i;
+
+function scoreFindMatch(file: FileRecord, query: string): number {
+  const qLower = query.toLowerCase();
+  const isBarrelPath = BARREL_PATH_RE.test(file.path);
+
+  if (file.symbols && file.symbols.length > 0) {
+    const matching = file.symbols.filter((s) => s.name.toLowerCase().includes(qLower));
+    if (matching.length > 0) {
+      const hasDirectDef = matching.some((s) => s.kind !== "re-export");
+      const hasExactDirect = matching.some(
+        (s) => s.name.toLowerCase() === qLower && s.kind !== "re-export",
+      );
+      if (hasExactDirect && !isBarrelPath) return 0;
+      if (hasDirectDef && !isBarrelPath) return 1;
+      if (hasDirectDef && isBarrelPath) return 2;
+      return isBarrelPath ? 4 : 3;
+    }
+  }
+
+  const hasExportMatch = file.exports.some((e) => e.toLowerCase().includes(qLower));
+  if (hasExportMatch) {
+    return isBarrelPath ? 4 : 2;
+  }
+
+  return isBarrelPath ? 5 : 3;
+}
+
 /**
- * Searches the indexed database for files matching a query string.
+ * Searches the indexed database for files matching a query string,
+ * ranking direct symbol definitions above barrel re-exports.
  */
 export function runFind(query: string, dbPath: string, limit: number = 50, offset: number = 0) {
   return withDB(dbPath, (db) => {
-    const { items, total_count, has_more } = db.search(query, limit, offset);
-    return { files: items, limit, offset, total_count, has_more };
+    const fetchLimit = Math.max(limit + offset, 200);
+    const { items, total_count } = db.search(query, fetchLimit, 0);
+    const sorted = [...items].sort((a, b) => scoreFindMatch(a, query) - scoreFindMatch(b, query));
+    const paged = sorted.slice(offset, offset + limit);
+    const has_more = offset + paged.length < total_count;
+    return { files: paged, limit, offset, total_count, has_more };
   });
 }
 
