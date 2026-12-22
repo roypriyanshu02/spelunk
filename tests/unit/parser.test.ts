@@ -201,7 +201,7 @@ describe("Parser — AST and Regex Fallbacks", () => {
     expect(scala.exports).toContain("A");
 
     const ocaml = await parseFile("a.ml", "open List");
-    expect(ocaml.imports).toEqual([]); // parsed via wasm without custom extractor
+    expect(ocaml.imports).toContain("List");
 
     const ql = await parseFile("a.ql", "import java");
     expect(ql.imports).toEqual([]); // parsed via wasm without custom extractor
@@ -230,16 +230,16 @@ describe("Parser — AST and Regex Fallbacks", () => {
 
   test("Verify AST parsing for unofficial languages (Zig, Elisp, Objective-C, Solidity, TLA+, Elm, ReScript)", async () => {
     const zig = await parseFile("a.zig", 'const std = @import("std");');
-    expect(zig.imports).toEqual([]); // parsed via WASM
+    expect(zig.imports).toContain("std");
 
     const elisp = await parseFile("a.el", "(require 'cl-lib)");
     expect(elisp.imports).toEqual([]); // parsed via WASM
 
     const objc = await parseFile("a.m", "#import <Foundation/Foundation.h>");
-    expect(objc.imports).toEqual([]); // parsed via WASM
+    expect(objc.imports).toContain("Foundation/Foundation.h");
 
     const solidity = await parseFile("a.sol", 'import "./Ownable.sol";');
-    expect(solidity.imports).toEqual([]); // parsed via WASM
+    expect(solidity.imports).toContain("./Ownable.sol");
 
     const tla = await parseFile("a.tla", "EXTENDS Naturals");
     expect(tla.imports).toEqual([]); // parsed via WASM
@@ -249,6 +249,161 @@ describe("Parser — AST and Regex Fallbacks", () => {
 
     const res = await parseFile("a.res", "open Belt");
     expect(res.imports).toEqual([]); // parsed via WASM
+  });
+
+  test("Zig: @import and pub declarations extracted with symbol metadata", async () => {
+    const { imports, exports, symbols } = await parseFile(
+      "main.zig",
+      [
+        'const std = @import("std");',
+        'const utils = @import("./utils.zig");',
+        "pub const Config = struct { port: u16 };",
+        "pub const Status = enum { ok, err };",
+        "pub fn add(a: i32, b: i32) i32 { return a + b; }",
+        "fn privateHelper() void {}",
+      ].join("\n"),
+    );
+
+    expect(imports).toEqual(["std", "./utils.zig"]);
+    expect(exports).toEqual(["Config", "Status", "add"]);
+    expect(exports).not.toContain("privateHelper");
+    expect(symbols).toEqual([
+      { name: "Config", kind: "struct", line: 3 },
+      { name: "Status", kind: "enum", line: 4 },
+      { name: "add", kind: "function", line: 5 },
+    ]);
+  });
+
+  test("Lua: require imports and non-local functions extracted", async () => {
+    const { imports, exports, symbols } = await parseFile(
+      "mod.lua",
+      [
+        'local json = require("cjson")',
+        "local socket = require 'socket'",
+        "local M = {}",
+        "function M.greet(name) return name end",
+        "function globalFn() end",
+        "local function helper() end",
+        "return M",
+      ].join("\n"),
+    );
+
+    expect(imports).toEqual(["cjson", "socket"]);
+    expect(exports).toEqual(["greet", "globalFn"]);
+    expect(exports).not.toContain("helper");
+    expect(symbols).toEqual([
+      { name: "greet", kind: "function", line: 4 },
+      { name: "globalFn", kind: "function", line: 5 },
+    ]);
+  });
+
+  test("Elixir: alias/import/use/require and defmodule/def extracted", async () => {
+    const { imports, exports, symbols } = await parseFile(
+      "users.ex",
+      [
+        "defmodule MyApp.Users do",
+        "  alias MyApp.Repo",
+        "  import Ecto.Query",
+        "  use GenServer",
+        "  require Logger",
+        "  def list_users, do: []",
+        "  def get_user(id), do: id",
+        "  defp helper, do: :ok",
+        "end",
+      ].join("\n"),
+    );
+
+    expect(imports).toEqual(["MyApp.Repo", "Ecto.Query", "GenServer", "Logger"]);
+    expect(exports).toEqual(["MyApp.Users", "list_users", "get_user"]);
+    expect(exports).not.toContain("helper");
+    expect(symbols).toEqual([
+      { name: "MyApp.Users", kind: "module", line: 1 },
+      { name: "list_users", kind: "function", line: 6 },
+      { name: "get_user", kind: "function", line: 7 },
+    ]);
+  });
+
+  test("Solidity: import directives and contract/interface/library/struct/enum extracted", async () => {
+    const { imports, exports, symbols } = await parseFile(
+      "Token.sol",
+      [
+        "// SPDX-License-Identifier: MIT",
+        "pragma solidity ^0.8.0;",
+        'import "./Ownable.sol";',
+        'import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";',
+        "interface IToken {}",
+        "library SafeMath {}",
+        "contract Token {",
+        "  struct Order { uint256 id; }",
+        "  enum State { Open, Closed }",
+        "}",
+      ].join("\n"),
+    );
+
+    expect(imports).toEqual(["./Ownable.sol", "@openzeppelin/contracts/token/ERC20/IERC20.sol"]);
+    expect(exports).toEqual(["IToken", "SafeMath", "Token", "Order", "State"]);
+    expect(symbols).toEqual([
+      { name: "IToken", kind: "interface", line: 5 },
+      { name: "SafeMath", kind: "library", line: 6 },
+      { name: "Token", kind: "contract", line: 7 },
+      { name: "Order", kind: "struct", line: 8 },
+      { name: "State", kind: "enum", line: 9 },
+    ]);
+  });
+
+  test("OCaml: open/include and top-level bindings extracted", async () => {
+    const { imports, exports, symbols } = await parseFile(
+      "users.ml",
+      [
+        "open List",
+        "open! Base",
+        "include Helpers",
+        "type user = { name: string }",
+        "module Inner = struct",
+        "  let x = 1",
+        "end",
+        "module type S = sig",
+        "  val foo : int -> int",
+        "end",
+        "let greet x = x",
+      ].join("\n"),
+    );
+
+    expect(imports).toEqual(["List", "Base", "Helpers"]);
+    expect(exports).toEqual(["user", "Inner", "x", "S", "foo", "greet"]);
+    expect(symbols).toEqual([
+      { name: "user", kind: "type", line: 4 },
+      { name: "Inner", kind: "module", line: 5 },
+      { name: "x", kind: "function", line: 6 },
+      { name: "S", kind: "module_type", line: 8 },
+      { name: "foo", kind: "value", line: 9 },
+      { name: "greet", kind: "function", line: 11 },
+    ]);
+  });
+
+  test("Objective-C: #import/#include/@import and @interface/@protocol/@implementation extracted", async () => {
+    const { imports, exports, symbols } = await parseFile(
+      "MyClass.m",
+      [
+        "#import <Foundation/Foundation.h>",
+        '#import "MyClass.h"',
+        '#include "helper.h"',
+        "@import UIKit;",
+        "@protocol MyDelegate <NSObject>",
+        "@end",
+        "@interface MyClass : NSObject",
+        "@end",
+        "@implementation MyClass",
+        "@end",
+      ].join("\n"),
+    );
+
+    expect(imports).toEqual(["Foundation/Foundation.h", "MyClass.h", "helper.h", "UIKit"]);
+    expect(exports).toEqual(["MyDelegate", "MyClass"]);
+    expect(symbols).toEqual([
+      { name: "MyDelegate", kind: "protocol", line: 5 },
+      { name: "MyClass", kind: "class", line: 7 },
+    ]);
   });
 
   test("Verify custom parsing for newly added formats", async () => {
