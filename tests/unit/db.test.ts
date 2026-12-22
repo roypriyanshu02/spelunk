@@ -348,4 +348,14 @@ describe("SpelunkDB", () => {
     expect(statsMap.get("stats_a.ts")).toEqual({ mtime: 1000, size: 128, hash: "ha" });
     expect(statsMap.get("stats_b.ts")).toEqual({ mtime: 2000, size: 256, hash: "hb" });
   });
+
+  test("should escape backslash and LIKE wildcards in getImportersByRawSpecifier", () => {
+    db.upsertFiles([
+      { path: "src/a.ts", parsed: true, hash: "ha", exports: [], imports: ["pkg\\sub_mod%1"] },
+      { path: "src/b.ts", parsed: true, hash: "hb", exports: [], imports: ["pkgXsubYmodZ1"] },
+    ]);
+
+    expect(db.getImportersByRawSpecifier(["pkg\\sub_mod%1"])).toEqual(["src/a.ts"]);
+    expect(db.getImportersByRawSpecifier(["sub_mod"])).toEqual(["src/a.ts"]);
+  });
 });

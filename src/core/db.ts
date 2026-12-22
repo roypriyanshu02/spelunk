@@ -389,7 +389,7 @@ export class SpelunkDB {
     );
     const result = new Set<string>();
     for (const term of uniqueTerms) {
-      const escaped = term.replace(/[%_]/g, "\\$&");
+      const escaped = term.replace(/[\\%_]/g, "\\$&");
       const rows = stmt.all(`%${escaped}%`) as Array<{ file_path: string }>;
       for (const row of rows) {
         result.add(row.file_path);
