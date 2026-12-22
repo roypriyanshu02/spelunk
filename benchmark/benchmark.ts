@@ -1,4 +1,5 @@
 import fs from "fs";
+import os from "os";
 import path from "path";
 import {
   colors,
@@ -326,6 +327,112 @@ if (forceClean) {
   }
 }
 
+function percentile(sorted: number[], p: number): number {
+  if (sorted.length === 0) return 0;
+  const idx = Math.ceil((p / 100) * sorted.length) - 1;
+  return sorted[Math.max(0, Math.min(sorted.length - 1, idx))];
+}
+
+async function runMonorepoIncrementalBenchmark() {
+  const fileCount = 10000;
+  const monoDir = fs.mkdtempSync(path.join(os.tmpdir(), "spelunk-monorepo-10k-"));
+  console.log(
+    `\n${colors.cyan}Running 10k+ file monorepo incremental benchmark (${fileCount} files)...${colors.reset}`,
+  );
+
+  try {
+    await execCmdAsync(["git", "init"], monoDir);
+    await execCmdAsync(["git", "config", "user.email", "bench@example.com"], monoDir);
+    await execCmdAsync(["git", "config", "user.name", "Bench"], monoDir);
+
+    for (let pkg = 0; pkg < 100; pkg++) {
+      const pkgDir = path.join(monoDir, "packages", `pkg-${String(pkg).padStart(2, "0")}`, "src");
+      fs.mkdirSync(pkgDir, { recursive: true });
+      for (let f = 0; f < 100; f++) {
+        const sym = `fn_${pkg}_${f}`;
+        fs.writeFileSync(
+          path.join(pkgDir, `mod-${String(f).padStart(2, "0")}.ts`),
+          `export function ${sym}() { return ${pkg * 100 + f}; }\n`,
+        );
+      }
+    }
+
+    await execCmdAsync(["git", "add", "."], monoDir);
+    await execCmdAsync(["git", "commit", "-m", "initial 10k files"], monoDir);
+
+    const scanScript = path.join(scriptsDir, "scan.mjs");
+    const findScript = path.join(scriptsDir, "find.mjs");
+
+    // 1. Cold scan
+    const coldRes = await execCmdAsync(["node", scanScript, "."], monoDir);
+    if (coldRes.status !== 0) {
+      throw new Error(`Monorepo cold scan failed: ${coldRes.stderr}`);
+    }
+
+    // 2. 1-file edit: incremental scan + auto-heal query p50/p95
+    const oneFilePath = path.join(monoDir, "packages", "pkg-00", "src", "mod-00.ts");
+    fs.writeFileSync(oneFilePath, `export function fn_0_0_v2() { return 999; }\n`);
+    const oneFileScanRes = await execCmdAsync(["node", scanScript, "."], monoDir);
+
+    const oneFileQueryLatencies: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const sym = `fn_0_0_heal_${i}`;
+      fs.writeFileSync(oneFilePath, `export function ${sym}() { return ${i}; }\n`);
+      const qRes = await execCmdAsync(["node", findScript, "--format", "json", sym], monoDir);
+      oneFileQueryLatencies.push(qRes.duration);
+    }
+    oneFileQueryLatencies.sort((a, b) => a - b);
+
+    // 3. 20-file edit: incremental scan + auto-heal query p50/p95
+    for (let pkg = 0; pkg < 20; pkg++) {
+      const p = path.join(monoDir, "packages", `pkg-${String(pkg).padStart(2, "0")}`, "src", "mod-01.ts");
+      fs.writeFileSync(p, `export function fn_${pkg}_1_v2() { return ${pkg}; }\n`);
+    }
+    const twentyFileScanRes = await execCmdAsync(["node", scanScript, "."], monoDir);
+
+    const twentyFileQueryLatencies: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      for (let pkg = 0; pkg < 20; pkg++) {
+        const p = path.join(monoDir, "packages", `pkg-${String(pkg).padStart(2, "0")}`, "src", "mod-01.ts");
+        fs.writeFileSync(p, `export function fn_${pkg}_1_heal_${i}() { return ${i}; }\n`);
+      }
+      const qRes = await execCmdAsync(
+        ["node", findScript, "--format", "json", `fn_19_1_heal_${i}`],
+        monoDir,
+      );
+      twentyFileQueryLatencies.push(qRes.duration);
+    }
+    twentyFileQueryLatencies.sort((a, b) => a - b);
+
+    const monoSummary = {
+      fileCount,
+      coldScanMs: parseFloat(coldRes.duration.toFixed(1)),
+      oneFileEditScanMs: parseFloat(oneFileScanRes.duration.toFixed(1)),
+      oneFileQueryAutoHealP50Ms: parseFloat(percentile(oneFileQueryLatencies, 50).toFixed(1)),
+      oneFileQueryAutoHealP95Ms: parseFloat(percentile(oneFileQueryLatencies, 95).toFixed(1)),
+      twentyFileEditScanMs: parseFloat(twentyFileScanRes.duration.toFixed(1)),
+      twentyFileQueryAutoHealP50Ms: parseFloat(percentile(twentyFileQueryLatencies, 50).toFixed(1)),
+      twentyFileQueryAutoHealP95Ms: parseFloat(percentile(twentyFileQueryLatencies, 95).toFixed(1)),
+    };
+
+    console.log(
+      `  Cold scan (${fileCount} files): ${monoSummary.coldScanMs}ms`,
+    );
+    console.log(
+      `  1-file edit scan: ${monoSummary.oneFileEditScanMs}ms | Query + auto-heal p50=${monoSummary.oneFileQueryAutoHealP50Ms}ms, p95=${monoSummary.oneFileQueryAutoHealP95Ms}ms`,
+    );
+    console.log(
+      `  20-file edit scan: ${monoSummary.twentyFileEditScanMs}ms | Query + auto-heal p50=${monoSummary.twentyFileQueryAutoHealP50Ms}ms, p95=${monoSummary.twentyFileQueryAutoHealP95Ms}ms`,
+    );
+
+    return monoSummary;
+  } finally {
+    fs.rmSync(monoDir, { recursive: true, force: true });
+  }
+}
+
+const monorepoBenchmark = await runMonorepoIncrementalBenchmark();
+
 // 4. Aggregate metrics and save results
 const totalTasks = results.length;
 const passedTasks = results.filter((result) => result.passed).length;
@@ -354,6 +461,7 @@ interface RunSummary {
     totalTokens: number;
     avgDurationMs: number;
   };
+  monorepoBenchmark?: Awaited<ReturnType<typeof runMonorepoIncrementalBenchmark>>;
   tasks: TaskResult[];
 }
 
@@ -367,6 +475,7 @@ const runSummary: RunSummary = {
     totalTokens,
     avgDurationMs: parseFloat(avgDurationMs.toFixed(2)),
   },
+  monorepoBenchmark,
   tasks: results,
 };
 

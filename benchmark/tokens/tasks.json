@@ -167,5 +167,29 @@
     "assertions": [
       { "path": "files", "operator": "any-includes", "property": "imports", "value": "ExitCode" }
     ]
+  },
+  {
+    "repo": "spelunk",
+    "script": "src/commands/find.ts",
+    "args": ["isPathContained"],
+    "assertions": [
+      { "path": "files", "operator": "any-equals", "property": "path", "value": "src/core/commands.ts" }
+    ]
+  },
+  {
+    "repo": "spelunk",
+    "script": "src/commands/find.ts",
+    "args": ["extractASTData"],
+    "assertions": [
+      { "path": "files", "operator": "any-equals", "property": "path", "value": "src/core/parser/ast.ts" }
+    ]
+  },
+  {
+    "repo": "spelunk",
+    "script": "src/commands/find.ts",
+    "args": ["runFind"],
+    "assertions": [
+      { "path": "files", "operator": "any-equals", "property": "path", "value": "src/core/query.ts" }
+    ]
   }
 ]
