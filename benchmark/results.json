@@ -6419,5 +6419,346 @@
         "stdDevMs": 0
       }
     ]
+  },
+  {
+    "timestamp": "2026-12-22T23:01:45.445Z",
+    "commit": "3706c069ddc4672e8163d6686bf06309019c8443",
+    "metrics": {
+      "totalTasks": 20,
+      "passedTasks": 20,
+      "accuracy": 100,
+      "totalTokens": 39930,
+      "avgDurationMs": 104.1
+    },
+    "monorepoBenchmark": {
+      "fileCount": 10000,
+      "coldScanMs": 4270,
+      "oneFileEditScanMs": 1100,
+      "oneFileQueryAutoHealP50Ms": 888,
+      "oneFileQueryAutoHealP95Ms": 1067,
+      "twentyFileEditScanMs": 888,
+      "twentyFileQueryAutoHealP50Ms": 826,
+      "twentyFileQueryAutoHealP95Ms": 935
+    },
+    "tasks": [
+      {
+        "repo": "spelunk",
+        "query": "find SpelunkDB",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-equals",
+            "property": "path",
+            "value": "src/core/db.ts"
+          }
+        ],
+        "passed": true,
+        "tokens": 1059,
+        "durationMs": 137,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "spelunk",
+        "query": "find scan.ts",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-equals",
+            "property": "path",
+            "value": "src/commands/scan.ts"
+          }
+        ],
+        "passed": true,
+        "tokens": 250,
+        "durationMs": 142,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "spelunk",
+        "query": "deps src/commands/explain.ts out",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-equals",
+            "property": "path",
+            "value": "src/core/index.ts"
+          }
+        ],
+        "passed": true,
+        "tokens": 3761,
+        "durationMs": 101,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "spelunk",
+        "query": "outline src/core/db.ts",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-includes",
+            "property": "exports",
+            "value": "SpelunkDB"
+          }
+        ],
+        "passed": true,
+        "tokens": 299,
+        "durationMs": 83,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "spelunk",
+        "query": "export json",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "is-array"
+          }
+        ],
+        "passed": true,
+        "tokens": 15826,
+        "durationMs": 130,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "express",
+        "query": "find Router",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-equals",
+            "property": "path",
+            "value": "lib/router/index.js"
+          }
+        ],
+        "passed": true,
+        "tokens": 2126,
+        "durationMs": 99,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "express",
+        "query": "find express",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-equals",
+            "property": "path",
+            "value": "lib/express.js"
+          }
+        ],
+        "passed": true,
+        "tokens": 2544,
+        "durationMs": 93,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "express",
+        "query": "deps lib/express.js out",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-includes",
+            "property": "path",
+            "value": "response"
+          }
+        ],
+        "passed": true,
+        "tokens": 2221,
+        "durationMs": 78,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "express",
+        "query": "outline lib/express.js",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-includes",
+            "property": "exports",
+            "value": "createApplication"
+          }
+        ],
+        "passed": true,
+        "tokens": 556,
+        "durationMs": 71,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "express",
+        "query": "outline lib/router/route.js",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-includes",
+            "property": "exports",
+            "value": "Route"
+          }
+        ],
+        "passed": true,
+        "tokens": 199,
+        "durationMs": 75,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "requests",
+        "query": "find Session",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-equals",
+            "property": "path",
+            "value": "src/requests/sessions.py"
+          }
+        ],
+        "passed": true,
+        "tokens": 834,
+        "durationMs": 101,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "requests",
+        "query": "find requests",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-equals",
+            "property": "path",
+            "value": "src/requests/__init__.py"
+          }
+        ],
+        "passed": true,
+        "tokens": 6037,
+        "durationMs": 89,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "requests",
+        "query": "outline src/requests/sessions.py",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-includes",
+            "property": "imports",
+            "value": "collections"
+          }
+        ],
+        "passed": true,
+        "tokens": 248,
+        "durationMs": 73,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "gin",
+        "query": "find Engine",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-equals",
+            "property": "path",
+            "value": "gin.go"
+          }
+        ],
+        "passed": true,
+        "tokens": 1441,
+        "durationMs": 176,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "gin",
+        "query": "outline gin.go",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-includes",
+            "property": "exports",
+            "value": "Default"
+          }
+        ],
+        "passed": true,
+        "tokens": 271,
+        "durationMs": 80,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "ripgrep",
+        "query": "find main.rs",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-equals",
+            "property": "path",
+            "value": "crates/core/main.rs"
+          }
+        ],
+        "passed": true,
+        "tokens": 214,
+        "durationMs": 120,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "ripgrep",
+        "query": "outline crates/core/main.rs",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-includes",
+            "property": "imports",
+            "value": "ExitCode"
+          }
+        ],
+        "passed": true,
+        "tokens": 185,
+        "durationMs": 80,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "spelunk",
+        "query": "find isPathContained",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-equals",
+            "property": "path",
+            "value": "src/core/commands.ts"
+          }
+        ],
+        "passed": true,
+        "tokens": 416,
+        "durationMs": 135,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "spelunk",
+        "query": "find extractASTData",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-equals",
+            "property": "path",
+            "value": "src/core/parser/ast.ts"
+          }
+        ],
+        "passed": true,
+        "tokens": 317,
+        "durationMs": 109,
+        "stdDevMs": 0
+      },
+      {
+        "repo": "spelunk",
+        "query": "find runFind",
+        "assertions": [
+          {
+            "path": "files",
+            "operator": "any-equals",
+            "property": "path",
+            "value": "src/core/query.ts"
+          }
+        ],
+        "passed": true,
+        "tokens": 1126,
+        "durationMs": 110,
+        "stdDevMs": 0
+      }
+    ]
   }
 ]

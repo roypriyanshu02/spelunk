@@ -43,7 +43,7 @@ Spelunk uses Tree-sitter to parse your codebase and caches files, exports, impor
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-_Evaluated across 20 tasks in the Spelunk, Express, Requests, Gin, and Ripgrep codebases (`90.00%` pass rate, `188.55ms` average query duration, `38,696` total tokens). Full metrics are listed in [benchmark/results.json](benchmark/results.json) and agentic evaluation scenarios (showing a `31.0%` average token reduction and `14.3%` turn reduction, including uncommitted refactor/mutation recall) are in [benchmark/agentic_eval_results.json](benchmark/agentic_eval_results.json)._
+_Evaluated across 20 tasks in the Spelunk, Express, Requests, Gin, and Ripgrep codebases (`100.00%` pass rate, `104.10ms` average query duration, `39,930` total tokens). Full metrics are listed in [benchmark/results.json](benchmark/results.json) and agentic evaluation scenarios (showing a `31.0%` average token reduction and `14.3%` turn reduction, including uncommitted refactor/mutation recall) are in [benchmark/agentic_eval_results.json](benchmark/agentic_eval_results.json)._
 
 ### 10,000-File Monorepo Incremental Benchmark
 
@@ -51,9 +51,9 @@ Measured on a generated 10,000-file TypeScript git monorepo (`npm run benchmark`
 
 | Operation                          | Scan Duration | Query + Auto-Heal p50 | Query + Auto-Heal p95 |
 | :--------------------------------- | :------------ | :-------------------- | :-------------------- |
-| **Cold scan (10,000 files)**       | 3,611ms       | —                     | —                     |
-| **1-file edit (git-accelerated)**  | 1,009ms       | 1,054ms               | 1,350ms               |
-| **20-file edit (git-accelerated)** | 891ms         | 1,000ms               | 1,118ms               |
+| **Cold scan (10,000 files)**       | 4,270ms       | —                     | —                     |
+| **1-file edit (git-accelerated)**  | 1,100ms       | 888ms                 | 1,067ms               |
+| **20-file edit (git-accelerated)** | 888ms         | 826ms                 | 935ms                 |
 
 ### Real-Question Recall@5 (`grep` vs `spelunk`)
 
