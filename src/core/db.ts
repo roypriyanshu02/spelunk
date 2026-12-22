@@ -444,23 +444,8 @@ export class SpelunkDB {
     offset: number = 0,
   ): { items: FileRecord[]; total_count: number; has_more: boolean } {
     const isFts = query.length >= 3;
-    let sanitized = query.replace(/"/g, '""');
-    sanitized = sanitized.replace(/[*:+&|()-]/g, " ").trim();
-    const tokens = sanitized.split(/\s+/).filter(Boolean);
-    const escapedTokens = tokens.map((t) => {
-      const upper = t.toUpperCase();
-      if (
-        upper === "AND" ||
-        upper === "OR" ||
-        upper === "NOT" ||
-        upper === "NEAR" ||
-        t.includes("{") ||
-        t.includes("}")
-      ) {
-        return `"${t}"`;
-      }
-      return t;
-    });
+    const tokens = query.trim().split(/\s+/).filter(Boolean);
+    const escapedTokens = tokens.map((t) => `"${t.replace(/"/g, '""')}"`);
     const ftsQuery = escapedTokens.length > 0 ? escapedTokens.join(" ") : `""`;
     const likeQuery = `%${query}%`;
 

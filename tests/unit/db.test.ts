@@ -276,7 +276,7 @@ describe("SpelunkDB", () => {
     expect(depsOut.map((d) => d.path)).toContain("cycle_a.ts");
   });
 
-  test("should escape FTS5 query string boolean keywords and curly braces without syntax errors", () => {
+  test("should escape FTS5 query string keywords, punctuation, and dotted filenames without syntax errors", () => {
     db.upsertFiles([
       {
         path: "fts_test.ts",
@@ -285,13 +285,40 @@ describe("SpelunkDB", () => {
         exports: ["AND", "OR", "NOT", "NEAR", "{}", "normalSymbol"],
         imports: [],
       },
+      {
+        path: "src/commands/scan.ts",
+        parsed: true,
+        hash: "hscan",
+        exports: ["scanCommand"],
+        imports: [],
+      },
     ]);
 
     // Test that these queries do not throw syntax errors
-    const queries = ["AND", "OR", "NOT", "NEAR", "{}", "{", "}", "AND OR NOT NEAR {}"];
+    const queries = [
+      "AND",
+      "OR",
+      "NOT",
+      "NEAR",
+      "{}",
+      "{",
+      "}",
+      "AND OR NOT NEAR {}",
+      "a*b",
+      "foo:bar",
+      'foo"bar',
+      "a-b+c",
+      "a(b)c",
+    ];
     for (const q of queries) {
       expect(() => db.search(q)).not.toThrow();
     }
+
+    const { items: dottedMatches } = db.search("scan.ts");
+    expect(dottedMatches.map((f) => f.path)).toEqual(["src/commands/scan.ts"]);
+
+    const { items: pathMatches } = db.search("src/commands/scan.ts");
+    expect(pathMatches.map((f) => f.path)).toEqual(["src/commands/scan.ts"]);
   });
 
   test("should return file stats map without parsing JSON columns", () => {
