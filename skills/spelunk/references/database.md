@@ -54,6 +54,7 @@ Stores core index metadata for every workspace file.
 | `hash`         | `TEXT`               |   Yes    | SHA-256 hash of file contents for change detection.                     |
 | `exports`      | `TEXT`               |    No    | JSON array of exported symbol names (classes, functions, types).        |
 | `imports`      | `TEXT`               |    No    | JSON array of imported paths and symbol names.                          |
+| `symbols`      | `TEXT`               |   Yes    | JSON array of `{ name, kind, line }` symbol metadata objects.           |
 | `summary`      | `TEXT`               |   Yes    | Structural summary text of the file.                                    |
 | `summary_hash` | `TEXT`               |   Yes    | Content hash recorded when summary was cached.                          |
 | `mtime`        | `INTEGER`            |   Yes    | Modification timestamp in epoch milliseconds.                           |
@@ -69,6 +70,7 @@ CREATE TABLE files (
   hash TEXT,
   exports TEXT,
   imports TEXT,
+  symbols TEXT,
   summary TEXT,
   summary_hash TEXT,
   mtime INTEGER,
@@ -129,7 +131,7 @@ CREATE INDEX idx_file_raw_imports_name ON file_raw_imports(name);
 
 #### `metadata`
 
-Key-value storage for scan state tracking (`rootDir`, `scanStatus`, `scanPid`, `lastScanTime`, `lastGitCommit`).
+Key-value storage for scan state tracking (`rootDir`, `scanStatus`, `scanPid`, `lastScanTime`, `lastGitCommit`, `ignoreHash`).
 
 ```sql
 CREATE TABLE metadata (

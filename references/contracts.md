@@ -1,6 +1,6 @@
 # Expected output contracts
 
-Spelunk commands output structured JSON payloads inside the `structuredContent` field of their responses. Use these schemas to build custom agents or integrate output.
+Spelunk commands output structured JSON payloads inside the `structuredContent` field of their responses. Query commands in git repositories may also run lazy auto-heal and include a `_meta: { refreshedFiles, stale }` field in JSON output. Use these schemas to build custom agents or integrate output.
 
 ---
 
@@ -33,6 +33,10 @@ Defined in [find.ts](../src/commands/find.ts). Returns files matching a symbol q
       "hash": "4a7b...",
       "exports": ["SpelunkDB", "FileRecord"],
       "imports": ["node:sqlite", "fs", "path"],
+      "symbols": [
+        { "name": "SpelunkDB", "kind": "class", "line": 42 },
+        { "name": "FileRecord", "kind": "interface", "line": 12 }
+      ],
       "summary": "Manages SQLite initialization and CRUD operations.",
       "summary_hash": "4a7b...",
       "mtime": 1721160000000,
@@ -42,7 +46,11 @@ Defined in [find.ts](../src/commands/find.ts). Returns files matching a symbol q
   "limit": 50,
   "offset": 0,
   "total_count": 1,
-  "has_more": false
+  "has_more": false,
+  "_meta": {
+    "refreshedFiles": 0,
+    "stale": false
+  }
 }
 ```
 
