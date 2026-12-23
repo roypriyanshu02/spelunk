@@ -298,4 +298,53 @@ describe("downloader", () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
   });
+
+  describe("filename validation and checksum enforcement", () => {
+    test("rejects path traversal input even if the outside file exists", async () => {
+      const customDir = path.join(testTmpDir, "cache");
+      getWasmCacheDir(customDir);
+      const outsidePath = path.join(testTmpDir, "evil-outside.wasm");
+      fs.writeFileSync(outsidePath, dummyBuffer);
+
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+
+      const result = await downloadWasmBinary("../evil-outside.wasm", customDir);
+
+      expect(result).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(console.warn).toHaveBeenCalled();
+    });
+
+    test.each(["", ".", "..", "sub/tree-sitter-bash.wasm", "sub\\tree-sitter-bash.wasm"])(
+      "rejects invalid filename %j",
+      async (invalidName) => {
+        const customDir = path.join(testTmpDir, "invalid-name-cache");
+        const fetchMock = vi.fn();
+        vi.stubGlobal("fetch", fetchMock);
+
+        const result = await downloadWasmBinary(invalidName, customDir);
+
+        expect(result).toBeNull();
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(console.warn).toHaveBeenCalled();
+      },
+    );
+
+    test("rejects unknown filenames without a checksum even if present in cacheDir", async () => {
+      const customDir = path.join(testTmpDir, "unknown-cache");
+      getWasmCacheDir(customDir);
+      const unknownFilename = "tree-sitter-unknown.wasm";
+      fs.writeFileSync(path.join(customDir, unknownFilename), dummyBuffer);
+
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+
+      const result = await downloadWasmBinary(unknownFilename, customDir);
+
+      expect(result).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(console.warn).toHaveBeenCalled();
+    });
+  });
 });

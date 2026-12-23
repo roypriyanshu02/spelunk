@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import wasmGrammarsData from "./wasm-grammars.json" with { type: "json" };
 
 const wasmGrammars = wasmGrammarsData as Record<string, { sha256: string; extensions: string[] }>;
-const wasmChecksums: Record<string, string> = {};
+const wasmChecksums: Record<string, string> = Object.create(null);
 for (const [file, config] of Object.entries(wasmGrammars)) {
   if (config.sha256) {
     wasmChecksums[file] = config.sha256;
@@ -59,9 +59,32 @@ export function downloadWasmBinary(
   customDir?: string,
   options?: { forceFallback?: boolean; offline?: boolean; wasmDir?: string },
 ): Promise<string | null> {
+  if (
+    !wasmFilename ||
+    wasmFilename === "." ||
+    wasmFilename === ".." ||
+    wasmFilename.includes("/") ||
+    wasmFilename.includes("\\") ||
+    path.basename(wasmFilename) !== wasmFilename
+  ) {
+    console.warn(`[spelunk] Warning: Invalid WASM filename "${wasmFilename}".`);
+    return Promise.resolve(null);
+  }
+
   const cacheDir = getWasmCacheDir(customDir, options);
-  const targetPath = path.join(cacheDir, wasmFilename);
+  const resolvedCacheDir = path.resolve(cacheDir);
+  if (path.dirname(path.resolve(resolvedCacheDir, wasmFilename)) !== resolvedCacheDir) {
+    console.warn(`[spelunk] Warning: Path traversal detected in WASM filename "${wasmFilename}".`);
+    return Promise.resolve(null);
+  }
+
   const expectedHash = wasmChecksums[wasmFilename];
+  if (!expectedHash) {
+    console.warn(`[spelunk] Warning: No known checksum for WASM binary "${wasmFilename}".`);
+    return Promise.resolve(null);
+  }
+
+  const targetPath = path.join(cacheDir, wasmFilename);
 
   if (inFlightDownloads.has(targetPath)) {
     return inFlightDownloads.get(targetPath)!;
@@ -76,7 +99,7 @@ export function downloadWasmBinary(
 
     if (exists) {
       const actualHash = await computeFileHash(targetPath);
-      if (!expectedHash || actualHash === expectedHash) {
+      if (actualHash === expectedHash) {
         return targetPath;
       }
       console.warn(
@@ -113,7 +136,7 @@ export function downloadWasmBinary(
       await fs.promises.writeFile(tempPath, Buffer.from(buffer));
 
       const actualHash = await computeFileHash(tempPath);
-      if (!expectedHash || actualHash === expectedHash) {
+      if (actualHash === expectedHash) {
         await fs.promises.rename(tempPath, targetPath);
         tempPath = null;
         return targetPath;
