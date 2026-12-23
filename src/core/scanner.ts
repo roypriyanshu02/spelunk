@@ -879,6 +879,21 @@ export async function isUpToDate(options: {
           typeof lastCommit === "string" && /^[a-f0-9]{40}$/i.test(lastCommit)
             ? lastCommit
             : "HEAD";
+        let cachedGitRoot: string | null = null;
+        let cachedResolvedRootDir: string | null = null;
+        const getGitRoots = async () => {
+          if (cachedGitRoot === null || cachedResolvedRootDir === null) {
+            const { stdout: gitRootOut } = await execFilePromise(
+              "git",
+              ["rev-parse", "--show-toplevel"],
+              { cwd: rootDir },
+            );
+            cachedGitRoot = gitRootOut.trim();
+            cachedResolvedRootDir = await fs.promises.realpath(rootDir).catch(() => rootDir);
+          }
+          return { gitRoot: cachedGitRoot, resolvedRootDir: cachedResolvedRootDir };
+        };
+
         if (currentCommit !== lastCommit) {
           if (filesSet) {
             const { stdout: diffOut } = await execFilePromise(
@@ -889,12 +904,20 @@ export async function isUpToDate(options: {
               },
             );
             const diffFiles = diffOut.split("\0").filter(Boolean);
-            for (const df of diffFiles) {
-              if (filesSet.has(df)) {
-                return {
-                  upToDate: false,
-                  reason: `File changed in Git since last scan: ${df}`,
-                };
+            if (diffFiles.length > 0) {
+              const { gitRoot, resolvedRootDir } = await getGitRoots();
+              for (const df of diffFiles) {
+                const absPath = path.resolve(gitRoot, df);
+                if (!isPathContained(resolvedRootDir, absPath)) continue;
+                const relPath = path.relative(resolvedRootDir, absPath).replace(/\\/g, "/");
+                if (!relPath || relPath === ".spelunk" || relPath.startsWith(".spelunk/")) continue;
+                if (ig.ignores(relPath)) continue;
+                if (filesSet.has(relPath)) {
+                  return {
+                    upToDate: false,
+                    reason: `File changed in Git since last scan: ${relPath}`,
+                  };
+                }
               }
             }
           } else {
@@ -914,13 +937,7 @@ export async function isUpToDate(options: {
         );
         const entries = parseGitStatusZ(statusOut);
         if (entries.length > 0) {
-          const { stdout: gitRootOut } = await execFilePromise(
-            "git",
-            ["rev-parse", "--show-toplevel"],
-            { cwd: rootDir },
-          );
-          const gitRoot = gitRootOut.trim();
-          const resolvedRootDir = await fs.promises.realpath(rootDir).catch(() => rootDir);
+          const { gitRoot, resolvedRootDir } = await getGitRoots();
 
           for (const entry of entries) {
             const candidatePaths = entry.origPath ? [entry.path, entry.origPath] : [entry.path];

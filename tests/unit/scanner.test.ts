@@ -696,6 +696,48 @@ describe("Scanner, Status and Crawler Guards", () => {
     }
   });
 
+  test("isUpToDate should resolve git diff paths relative to monorepo subdirectory rootDir", async () => {
+    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "spelunk-monorepo-diff-"));
+    const pkgDir = path.join(repoDir, "packages", "app");
+    const pkgDbPath = path.join(pkgDir, ".spelunk", "data.db");
+
+    try {
+      fs.mkdirSync(pkgDir, { recursive: true });
+      execFileSync("git", ["init"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.name", "Test User"], { cwd: repoDir });
+
+      fs.writeFileSync(path.join(repoDir, "root.ts"), "export const r = 1;\n");
+      fs.writeFileSync(path.join(pkgDir, "a.ts"), "export const a = 1;\n");
+      fs.writeFileSync(path.join(pkgDir, "unchanged.ts"), "export const u = 1;\n");
+      execFileSync("git", ["add", "."], { cwd: repoDir });
+      execFileSync("git", ["commit", "-m", "initial"], { cwd: repoDir });
+
+      await scanDirectory({ rootDir: pkgDir, dbPath: pkgDbPath, silent: true });
+
+      fs.writeFileSync(path.join(pkgDir, "a.ts"), "export const a = 2;\n");
+      execFileSync("git", ["add", "packages/app/a.ts"], { cwd: repoDir });
+      execFileSync("git", ["commit", "-m", "modify packages/app/a.ts"], { cwd: repoDir });
+
+      const changedCheck = await isUpToDate({
+        rootDir: pkgDir,
+        dbPath: pkgDbPath,
+        filesToCheck: ["a.ts"],
+      });
+      expect(changedCheck.upToDate).toBe(false);
+      expect(changedCheck.reason).toContain("a.ts");
+
+      const unchangedCheck = await isUpToDate({
+        rootDir: pkgDir,
+        dbPath: pkgDbPath,
+        filesToCheck: ["unchanged.ts"],
+      });
+      expect(unchangedCheck.upToDate).toBe(true);
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
   test("scanDirectory should ignore directories passed in filesToScan", async () => {
     const dirScanPath = path.join(FIXTURE_DIR, ".spelunk", "dir_in_files.db");
     const res = await scanDirectory({
