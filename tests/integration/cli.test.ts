@@ -443,4 +443,91 @@ describe("CLI Wrapper Scripts and Engine Integration", () => {
       fs.rmSync(gitFixtureDir, { recursive: true, force: true });
     }
   });
+
+  test("auto-heal warns to run 'spelunk scan --full' and preserves lastGitCommit when git diff fails", async () => {
+    const gitFixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "spelunk-cli-diff-fail-"));
+    const gitDbPath = path.join(gitFixtureDir, ".spelunk", "data.db");
+
+    try {
+      execFileSync("git", ["init"], { cwd: gitFixtureDir });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: gitFixtureDir });
+      execFileSync("git", ["config", "user.name", "Test User"], { cwd: gitFixtureDir });
+
+      fs.writeFileSync(path.join(gitFixtureDir, "module.ts"), "export const sym = 1;\n");
+      execFileSync("git", ["add", "module.ts"], { cwd: gitFixtureDir });
+      execFileSync("git", ["commit", "-m", "initial"], { cwd: gitFixtureDir });
+
+      await scanDirectory({ rootDir: gitFixtureDir, dbPath: gitDbPath, silent: true });
+
+      const deadSha = "0".repeat(40);
+      const { SpelunkDB } = await import("@core");
+      const dbBefore = new SpelunkDB(gitDbPath);
+      dbBefore.setMetadata("lastGitCommit", deadSha);
+      dbBefore.close();
+
+      const { logs, errors, exitCode } = await runMockCli(
+        findCommand,
+        ["--dir", gitFixtureDir, "--format", "json", "sym"],
+        { SPELUNK_DB_PATH: gitDbPath },
+      );
+
+      expect(exitCode).toBeNull();
+      expect(errors.join("\n")).toContain("spelunk scan --full");
+      expect(JSON.parse(logs.join("\n"))._meta).toEqual({
+        refreshedFiles: 0,
+        stale: true,
+      });
+
+      const dbAfter = new SpelunkDB(gitDbPath);
+      try {
+        expect(dbAfter.getMetadata("lastGitCommit")).toBe(deadSha);
+      } finally {
+        dbAfter.close();
+      }
+    } finally {
+      fs.rmSync(gitFixtureDir, { recursive: true, force: true });
+    }
+  });
+
+  test("auto-heal sets _meta.refreshedFiles to scanRes.parsedCount when touched file is content-identical", async () => {
+    const gitFixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "spelunk-cli-refreshed-count-"));
+    const gitDbPath = path.join(gitFixtureDir, ".spelunk", "data.db");
+
+    try {
+      execFileSync("git", ["init"], { cwd: gitFixtureDir });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: gitFixtureDir });
+      execFileSync("git", ["config", "user.name", "Test User"], { cwd: gitFixtureDir });
+
+      const filePath = path.join(gitFixtureDir, "module.ts");
+      fs.writeFileSync(filePath, "export const unchangedSym = 1;\n");
+      execFileSync("git", ["add", "module.ts"], { cwd: gitFixtureDir });
+      execFileSync("git", ["commit", "-m", "initial"], { cwd: gitFixtureDir });
+
+      await scanDirectory({ rootDir: gitFixtureDir, dbPath: gitDbPath, silent: true });
+
+      // Touch an untracked indexed file so status is `??` with changed mtime and identical content.
+      const extraPath = path.join(gitFixtureDir, "extra.ts");
+      fs.writeFileSync(extraPath, "export const extraSym = 2;\n");
+      await scanDirectory({ rootDir: gitFixtureDir, dbPath: gitDbPath, silent: true });
+
+      const stat = fs.statSync(extraPath);
+      const later = new Date(stat.mtime.getTime() + 10_000);
+      fs.utimesSync(extraPath, later, later);
+
+      const { logs, errors, exitCode } = await runMockCli(
+        findCommand,
+        ["--dir", gitFixtureDir, "--format", "json", "extraSym"],
+        { SPELUNK_DB_PATH: gitDbPath },
+      );
+
+      expect(exitCode).toBeNull();
+      expect(errors).toHaveLength(0);
+      expect(JSON.parse(logs.join("\n"))._meta).toEqual({
+        refreshedFiles: 0,
+        stale: false,
+      });
+    } finally {
+      fs.rmSync(gitFixtureDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { scanDirectory, SpelunkDB, isUpToDate, runExplain } from "@core";
+import { parseGitStatusZ, collectGitChangedFiles } from "../../src/core/scanner";
 import * as parserModule from "../../src/core/parser";
 
 const FIXTURE_DIR = path.resolve("./tests/fixture-scanner-unit");
@@ -511,6 +512,206 @@ describe("Scanner, Status and Crawler Guards", () => {
       expect(fullRes.unchangedCount).toBe(3);
     } finally {
       fs.rmSync(gitDir, { recursive: true, force: true });
+    }
+  });
+
+  test("parseGitStatusZ should parse NUL-delimited porcelain entries including renames, copies, spaces, and arrows", () => {
+    const output = [
+      "M  src/modified.ts",
+      "R  src/new -> name.ts",
+      "src/old name.ts",
+      "C  src/café copy.ts",
+      "src/café.ts",
+      "A  added.ts",
+      "?? untracked file.ts",
+      "bad",
+      "",
+    ].join("\0");
+
+    expect(parseGitStatusZ(output)).toEqual([
+      { status: "M ", path: "src/modified.ts" },
+      { status: "R ", path: "src/new -> name.ts", origPath: "src/old name.ts" },
+      { status: "C ", path: "src/café copy.ts", origPath: "src/café.ts" },
+      { status: "A ", path: "added.ts" },
+      { status: "??", path: "untracked file.ts" },
+    ]);
+  });
+
+  test("collectGitChangedFiles should report diffFailed for unreachable commits and fall back to full walk in scanDirectory", async () => {
+    const gitDir = fs.mkdtempSync(path.join(os.tmpdir(), "spelunk-git-diff-fail-"));
+    const gitDbPath = path.join(gitDir, ".spelunk", "data.db");
+
+    try {
+      execFileSync("git", ["init"], { cwd: gitDir });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: gitDir });
+      execFileSync("git", ["config", "user.name", "Test User"], { cwd: gitDir });
+
+      fs.writeFileSync(path.join(gitDir, "a.ts"), "export const a = 1;\n");
+      fs.writeFileSync(path.join(gitDir, "b.ts"), "export const b = 2;\n");
+      execFileSync("git", ["add", "a.ts", "b.ts"], { cwd: gitDir });
+      execFileSync("git", ["commit", "-m", "initial"], { cwd: gitDir });
+
+      await scanDirectory({ rootDir: gitDir, dbPath: gitDbPath, silent: true });
+
+      const deadSha = "0".repeat(40);
+      const realGitDir = fs.realpathSync(gitDir);
+      const collected = await collectGitChangedFiles(realGitDir, realGitDir, deadSha);
+      expect(collected.diffFailed).toBe(true);
+
+      // Set lastGitCommit to unreachable SHA and verify scanDirectory falls back to full walk
+      const db = new SpelunkDB(gitDbPath);
+      db.setMetadata("lastGitCommit", deadSha);
+      db.close();
+
+      const res = await scanDirectory({ rootDir: gitDir, dbPath: gitDbPath, silent: true });
+      expect(res.fileCount).toBe(2);
+      expect(res.unchangedCount).toBe(2);
+    } finally {
+      fs.rmSync(gitDir, { recursive: true, force: true });
+    }
+  });
+
+  test("scanDirectory should set scanStatus to 'failed' when scan throws", async () => {
+    const failDir = fs.mkdtempSync(path.join(os.tmpdir(), "spelunk-scan-fail-"));
+    const failDbPath = path.join(failDir, ".spelunk", "data.db");
+
+    try {
+      fs.writeFileSync(path.join(failDir, "a.ts"), "export const a = 1;\n");
+
+      const statsSpy = vi
+        .spyOn(SpelunkDB.prototype, "getFileStatsMap")
+        .mockImplementationOnce(() => {
+          throw new Error("Simulated DB failure");
+        });
+
+      try {
+        await expect(
+          scanDirectory({
+            rootDir: failDir,
+            dbPath: failDbPath,
+            silent: true,
+          }),
+        ).rejects.toThrow("Simulated DB failure");
+      } finally {
+        statsSpy.mockRestore();
+      }
+
+      const db = new SpelunkDB(failDbPath);
+      try {
+        expect(db.getMetadata("scanStatus")).toBe("failed");
+      } finally {
+        db.close();
+      }
+    } finally {
+      fs.rmSync(failDir, { recursive: true, force: true });
+    }
+  });
+
+  test("scanDirectory should update mtime in DB for content-identical files without re-parsing", async () => {
+    const touchDir = fs.mkdtempSync(path.join(os.tmpdir(), "spelunk-mtime-only-"));
+    const touchDbPath = path.join(touchDir, ".spelunk", "data.db");
+    const filePath = path.join(touchDir, "file.ts");
+
+    try {
+      fs.writeFileSync(filePath, `import "node:fs";\nexport const kept = 123;\n`);
+      await scanDirectory({ rootDir: touchDir, dbPath: touchDbPath, silent: true });
+      await runExplain(filePath, true, touchDbPath, "Preserved summary");
+
+      const beforeStat = fs.statSync(filePath);
+      const newTime = new Date(beforeStat.mtime.getTime() + 10_000);
+      fs.utimesSync(filePath, newTime, newTime);
+
+      const staleCheck = await isUpToDate({ rootDir: touchDir, dbPath: touchDbPath });
+      expect(staleCheck.upToDate).toBe(false);
+
+      const res = await scanDirectory({ rootDir: touchDir, dbPath: touchDbPath, silent: true });
+      expect(res.parsedCount).toBe(0);
+      expect(res.unchangedCount).toBe(1);
+
+      const afterCheck = await isUpToDate({ rootDir: touchDir, dbPath: touchDbPath });
+      expect(afterCheck.upToDate).toBe(true);
+
+      const db = new SpelunkDB(touchDbPath);
+      try {
+        const rec = db.getFile("file.ts");
+        expect(rec).not.toBeNull();
+        expect(rec!.parsed).toBe(true);
+        expect(rec!.exports).toContain("kept");
+        expect(rec!.imports).toContain("node:fs");
+        expect(rec!.summary).toBe("Preserved summary");
+        expect(rec!.mtime).toBe(fs.statSync(filePath).mtime.getTime());
+      } finally {
+        db.close();
+      }
+    } finally {
+      fs.rmSync(touchDir, { recursive: true, force: true });
+    }
+  });
+
+  test("isUpToDate should detect staged additions, renames (both paths), and non-ASCII/space filenames in git", async () => {
+    const gitDir = fs.mkdtempSync(path.join(os.tmpdir(), "spelunk-git-status-gaps-"));
+    const gitDbPath = path.join(gitDir, ".spelunk", "data.db");
+
+    try {
+      execFileSync("git", ["init"], { cwd: gitDir });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: gitDir });
+      execFileSync("git", ["config", "user.name", "Test User"], { cwd: gitDir });
+
+      fs.writeFileSync(path.join(gitDir, "old name.ts"), "export const v = 1;\n");
+      execFileSync("git", ["add", "old name.ts"], { cwd: gitDir });
+      execFileSync("git", ["commit", "-m", "initial"], { cwd: gitDir });
+
+      await scanDirectory({ rootDir: gitDir, dbPath: gitDbPath, silent: true });
+      expect((await isUpToDate({ rootDir: gitDir, dbPath: gitDbPath })).upToDate).toBe(true);
+
+      // Staged new file (A)
+      fs.writeFileSync(path.join(gitDir, "staged add.ts"), "export const added = 1;\n");
+      execFileSync("git", ["add", "staged add.ts"], { cwd: gitDir });
+      const addedCheck = await isUpToDate({ rootDir: gitDir, dbPath: gitDbPath });
+      expect(addedCheck.upToDate).toBe(false);
+      execFileSync("git", ["reset", "HEAD", "staged add.ts"], { cwd: gitDir });
+      fs.unlinkSync(path.join(gitDir, "staged add.ts"));
+
+      // Rename with spaces and non-ASCII (R)
+      const renamedName = "café new.ts";
+      execFileSync("git", ["mv", "old name.ts", renamedName], { cwd: gitDir });
+      expect((await isUpToDate({ rootDir: gitDir, dbPath: gitDbPath })).upToDate).toBe(false);
+      expect(
+        (await isUpToDate({ rootDir: gitDir, dbPath: gitDbPath, filesToCheck: ["old name.ts"] }))
+          .upToDate,
+      ).toBe(false);
+      expect(
+        (await isUpToDate({ rootDir: gitDir, dbPath: gitDbPath, filesToCheck: [renamedName] }))
+          .upToDate,
+      ).toBe(false);
+
+      // Commit the rename and verify filesToCheck against git diff -z with non-ASCII filename
+      execFileSync("git", ["commit", "-m", "rename"], { cwd: gitDir });
+      expect(
+        (await isUpToDate({ rootDir: gitDir, dbPath: gitDbPath, filesToCheck: [renamedName] }))
+          .upToDate,
+      ).toBe(false);
+    } finally {
+      fs.rmSync(gitDir, { recursive: true, force: true });
+    }
+  });
+
+  test("scanDirectory should ignore directories passed in filesToScan", async () => {
+    const dirScanPath = path.join(FIXTURE_DIR, ".spelunk", "dir_in_files.db");
+    const res = await scanDirectory({
+      rootDir: FIXTURE_DIR,
+      dbPath: dirScanPath,
+      silent: true,
+      filesToScan: ["src", "src/utils"],
+    });
+
+    expect(res.fileCount).toBe(0);
+    const db = new SpelunkDB(dirScanPath);
+    try {
+      expect(db.getFile("src")).toBeNull();
+      expect(db.getFile("src/utils")).toBeNull();
+    } finally {
+      db.close();
     }
   });
 });

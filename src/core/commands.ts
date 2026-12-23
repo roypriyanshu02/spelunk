@@ -1,12 +1,9 @@
 import path from "node:path";
-import { parseArgs, promisify } from "node:util";
+import { parseArgs } from "node:util";
 import fs from "node:fs";
-import { execFile } from "node:child_process";
-import { isUpToDate, scanDirectory } from "./scanner";
+import { collectGitChangedFiles, isUpToDate, scanDirectory } from "./scanner";
 import { clearWasmCache } from "./parser/index";
 import { SpelunkDB } from "./db";
-
-const execFilePromise = promisify(execFile);
 
 export interface CommandConfig<Opts, Res> {
   name: string;
@@ -200,18 +197,9 @@ export async function runCliCommandWithContext<Opts extends Record<string, any>,
         });
         if (!check.upToDate) {
           stale = true;
+          let warned = false;
           if (fs.existsSync(dbPath)) {
             try {
-              await execFilePromise("git", ["rev-parse", "--is-inside-work-tree"], {
-                cwd: resolvedRootDir,
-              });
-              const { stdout: gitRootOut } = await execFilePromise(
-                "git",
-                ["rev-parse", "--show-toplevel"],
-                { cwd: resolvedRootDir },
-              );
-              const gitRoot = gitRootOut.trim();
-
               let lastCommit: string | null = null;
               try {
                 const db = new SpelunkDB(dbPath);
@@ -219,64 +207,32 @@ export async function runCliCommandWithContext<Opts extends Record<string, any>,
                 db.close();
               } catch {}
 
-              const changedSet = new Set<string>();
+              let realRootDir = resolvedRootDir;
+              try {
+                realRootDir = fs.realpathSync(resolvedRootDir);
+              } catch {}
 
-              if (lastCommit && /^[a-f0-9]{40}$/i.test(lastCommit)) {
-                try {
-                  const { stdout: diffOut } = await execFilePromise(
-                    "git",
-                    ["diff", "--name-only", lastCommit, "HEAD"],
-                    { cwd: resolvedRootDir },
-                  );
-                  for (const line of diffOut.split(/\r?\n/)) {
-                    const trimmed = line.trim();
-                    if (!trimmed) continue;
-                    const absPath = path.resolve(gitRoot, trimmed);
-                    if (isPathContained(resolvedRootDir, absPath)) {
-                      const rel = path.relative(resolvedRootDir, absPath).replace(/\\/g, "/");
-                      if (rel && rel !== ".spelunk" && !rel.startsWith(".spelunk/")) {
-                        changedSet.add(rel);
-                      }
-                    }
-                  }
-                } catch {
-                  // ignore git diff failure
-                }
-              }
-
-              const { stdout: statusOut } = await execFilePromise(
-                "git",
-                ["status", "--porcelain", "-uall"],
-                { cwd: resolvedRootDir },
+              const { changedFiles, diffFailed } = await collectGitChangedFiles(
+                resolvedRootDir,
+                realRootDir,
+                lastCommit,
               );
-              for (const line of statusOut.split(/\r?\n/)) {
-                if (line.length < 4) continue;
-                const rawPath = line.substring(3).trim();
-                const parts = rawPath.includes(" -> ") ? rawPath.split(" -> ") : [rawPath];
-                for (const p of parts) {
-                  const cleanPath = p.trim().replace(/^"|"$/g, "");
-                  if (!cleanPath) continue;
-                  const absPath = path.resolve(gitRoot, cleanPath);
-                  if (isPathContained(resolvedRootDir, absPath)) {
-                    const rel = path.relative(resolvedRootDir, absPath).replace(/\\/g, "/");
-                    if (rel && rel !== ".spelunk" && !rel.startsWith(".spelunk/")) {
-                      changedSet.add(rel);
-                    }
-                  }
-                }
-              }
 
-              if (changedSet.size > 0) {
-                const filesToScan = Array.from(changedSet);
+              if (diffFailed) {
+                warned = true;
+                ctx.error(
+                  `Warning: Cached index is out-of-date (${check.reason}) and git diff failed (history may have been rewritten). Run 'spelunk scan --full' to update.`,
+                );
+              } else if (changedFiles.length > 0) {
                 const scanRes = await scanDirectory({
                   rootDir: resolvedRootDir,
                   dbPath,
-                  filesToScan,
+                  filesToScan: changedFiles,
                   silent: true,
                   offline: opts["no-download"],
                   forceFallback: opts["force-fallback"],
                 });
-                refreshedFiles = scanRes.parsedCount > 0 ? scanRes.parsedCount : filesToScan.length;
+                refreshedFiles = scanRes.parsedCount;
                 stale = false;
               }
             } catch {
@@ -284,7 +240,7 @@ export async function runCliCommandWithContext<Opts extends Record<string, any>,
             }
           }
 
-          if (stale) {
+          if (stale && !warned) {
             ctx.error(
               `Warning: Cached index is out-of-date (${check.reason}). Run 'spelunk scan' to update.`,
             );

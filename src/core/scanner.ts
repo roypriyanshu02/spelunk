@@ -204,6 +204,84 @@ async function computeIgnoreHash(rootDir: string): Promise<string> {
   return hash.digest("hex");
 }
 
+export interface GitStatusEntry {
+  status: string;
+  path: string;
+  origPath?: string;
+}
+
+export function parseGitStatusZ(output: string): GitStatusEntry[] {
+  const entries: GitStatusEntry[] = [];
+  const tokens = output.split("\0");
+  for (let i = 0; i < tokens.length; i++) {
+    const entry = tokens[i];
+    if (!entry || entry.length < 4 || entry[2] !== " ") continue;
+    const status = entry.slice(0, 2);
+    const filePath = entry.slice(3);
+    if (status.includes("R") || status.includes("C")) {
+      const origPath = i + 1 < tokens.length ? tokens[++i] : undefined;
+      entries.push(origPath ? { status, path: filePath, origPath } : { status, path: filePath });
+    } else {
+      entries.push({ status, path: filePath });
+    }
+  }
+  return entries;
+}
+
+export async function collectGitChangedFiles(
+  rootDir: string,
+  resolvedRootDir: string,
+  lastCommit: string | null,
+): Promise<{ changedFiles: string[]; diffFailed: boolean }> {
+  await execFilePromise("git", ["rev-parse", "--is-inside-work-tree"], { cwd: rootDir });
+  const { stdout: gitRootOut } = await execFilePromise("git", ["rev-parse", "--show-toplevel"], {
+    cwd: rootDir,
+  });
+  const gitRoot = gitRootOut.trim();
+  const changedSet = new Set<string>();
+
+  const addIfRelevant = (gitRelPath: string) => {
+    if (!gitRelPath) return;
+    const absPath = path.resolve(gitRoot, gitRelPath);
+    if (isPathContained(resolvedRootDir, absPath)) {
+      const rel = path.relative(resolvedRootDir, absPath).replace(/\\/g, "/");
+      if (rel && rel !== ".spelunk" && !rel.startsWith(".spelunk/")) {
+        changedSet.add(rel);
+      }
+    }
+  };
+
+  let diffFailed = false;
+  if (lastCommit && /^[a-f0-9]{40}$/i.test(lastCommit)) {
+    try {
+      const { stdout: diffOut } = await execFilePromise(
+        "git",
+        ["-c", "core.quotepath=false", "diff", "--name-only", "-z", lastCommit, "HEAD"],
+        { cwd: rootDir },
+      );
+      for (const p of diffOut.split("\0")) {
+        addIfRelevant(p);
+      }
+    } catch {
+      diffFailed = true;
+    }
+  }
+
+  const { stdout: statusOut } = await execFilePromise(
+    "git",
+    ["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+    { cwd: rootDir },
+  );
+  for (const entry of parseGitStatusZ(statusOut)) {
+    addIfRelevant(entry.path);
+    if (entry.origPath) {
+      addIfRelevant(entry.origPath);
+    }
+  }
+
+  return { changedFiles: Array.from(changedSet), diffFailed };
+}
+
 export async function scanDirectory(options: ScanOptions): Promise<{
   fileCount: number;
   parsedCount: number;
@@ -256,127 +334,11 @@ export async function scanDirectory(options: ScanOptions): Promise<{
   let parsedCount = 0;
   let skippedCount = 0;
   let unchangedCount = 0;
+  let scanSucceeded = false;
 
-  let spelunkIgnoreContent = "";
-  try {
-    spelunkIgnoreContent = await fs.promises.readFile(
-      path.join(rootDir, ".spelunkignore"),
-      "utf-8",
-    );
-  } catch {}
-
-  const disableGitignore =
-    options.noGitignore ||
-    spelunkIgnoreContent.split("\n").some((line) => line.trim() === ".gitignore");
-
-  await loadIgnoreRules(rootDir, ig, disableGitignore);
-
-  if (options.customIgnore) {
-    ig.add(options.customIgnore);
-  }
-
-  // Always ignore .git, node_modules, secrets, and Spelunk's own db
-  ig.add(DEFAULT_IGNORES);
-
-  const fileStatsMap = db.getFileStatsMap();
-  const currentIgnoreHash = await computeIgnoreHash(rootDir);
-
-  let effectiveFilesToScan = options.filesToScan;
-  if (!effectiveFilesToScan && !options.full && lastScanStatus === "completed") {
-    const lastGitCommit = db.getMetadata("lastGitCommit");
-    const lastIgnoreHash = db.getMetadata("ignoreHash");
-    if (
-      lastGitCommit &&
-      /^[a-f0-9]{40}$/i.test(lastGitCommit) &&
-      lastIgnoreHash === currentIgnoreHash
-    ) {
-      try {
-        await execFilePromise("git", ["rev-parse", "--is-inside-work-tree"], { cwd: rootDir });
-        const { stdout: gitRootOut } = await execFilePromise(
-          "git",
-          ["rev-parse", "--show-toplevel"],
-          { cwd: rootDir },
-        );
-        const gitRoot = gitRootOut.trim();
-        const changedSet = new Set<string>();
-
-        const { stdout: diffOut } = await execFilePromise(
-          "git",
-          ["diff", "--name-only", lastGitCommit, "HEAD"],
-          { cwd: rootDir },
-        );
-        for (const line of diffOut.split(/\r?\n/)) {
-          const trimmed = line.trim();
-          if (!trimmed) continue;
-          const absPath = path.resolve(gitRoot, trimmed);
-          if (isPathContained(resolvedRootDir, absPath)) {
-            const rel = path.relative(rootDir, absPath).replace(/\\/g, "/");
-            if (rel && rel !== ".spelunk" && !rel.startsWith(".spelunk/")) {
-              changedSet.add(rel);
-            }
-          }
-        }
-
-        const { stdout: statusOut } = await execFilePromise(
-          "git",
-          ["status", "--porcelain", "-uall"],
-          { cwd: rootDir },
-        );
-        for (const line of statusOut.split(/\r?\n/)) {
-          if (line.length < 4) continue;
-          const rawPath = line.substring(3).trim();
-          const parts = rawPath.includes(" -> ") ? rawPath.split(" -> ") : [rawPath];
-          for (const p of parts) {
-            const cleanPath = p.trim().replace(/^"|"$/g, "");
-            if (!cleanPath) continue;
-            const absPath = path.resolve(gitRoot, cleanPath);
-            if (isPathContained(resolvedRootDir, absPath)) {
-              const rel = path.relative(rootDir, absPath).replace(/\\/g, "/");
-              if (rel && rel !== ".spelunk" && !rel.startsWith(".spelunk/")) {
-                changedSet.add(rel);
-              }
-            }
-          }
-        }
-
-        effectiveFilesToScan = Array.from(changedSet);
-      } catch {
-        // Fall back to full walk if git acceleration fails
-      }
-    }
-  }
-
-  const seenRealPaths = new Set<string>();
-  const seenPaths = new Set<string>();
-  if (effectiveFilesToScan) {
-    for (const p of fileStatsMap.keys()) {
-      seenPaths.add(p);
-    }
-  }
-  const filesToProcess: { fullPath: string; relativePath: string }[] = [];
-
-  const walkCtx: WalkContext = {
-    rootDir,
-    resolvedRootDir,
-    ig,
-    seenRealPaths,
-    disableGitignore,
-    silent: options.silent,
-    onFile: (fullPath, relativePath) => {
-      if (fileCount >= MAX_FILES) {
-        if (!options.silent) {
-          console.error("File limit exceeded. Spelunk supports a maximum of 50,000 files.");
-        }
-        return false;
-      }
-      fileCount++;
-      seenPaths.add(relativePath);
-      filesToProcess.push({ fullPath, relativePath });
-      return true;
-    },
-  };
-
+  let fileStatsMap: ReturnType<SpelunkDB["getFileStatsMap"]> = new Map();
   const recordsToUpsert: FileRecord[] = [];
+  const metadataOnlyUpdates: FileRecord[] = [];
   const deletedPaths: string[] = [];
 
   async function processFile(file: {
@@ -471,6 +433,14 @@ export async function scanDirectory(options: ScanOptions): Promise<{
     const hash = crypto.createHash("sha256").update(buffer).digest("hex");
 
     if (existingStats && existingStats.hash === hash) {
+      const rec = getExistingRecord();
+      if (rec) {
+        metadataOnlyUpdates.push({
+          ...rec,
+          mtime: stat.mtime.getTime(),
+          size: stat.size,
+        });
+      }
       unchangedCount++;
       return null;
     }
@@ -518,6 +488,84 @@ export async function scanDirectory(options: ScanOptions): Promise<{
   }
 
   try {
+    let spelunkIgnoreContent = "";
+    try {
+      spelunkIgnoreContent = await fs.promises.readFile(
+        path.join(rootDir, ".spelunkignore"),
+        "utf-8",
+      );
+    } catch {}
+
+    const disableGitignore =
+      options.noGitignore ||
+      spelunkIgnoreContent.split("\n").some((line) => line.trim() === ".gitignore");
+
+    await loadIgnoreRules(rootDir, ig, disableGitignore);
+
+    if (options.customIgnore) {
+      ig.add(options.customIgnore);
+    }
+
+    // Always ignore .git, node_modules, secrets, and Spelunk's own db
+    ig.add(DEFAULT_IGNORES);
+
+    fileStatsMap = db.getFileStatsMap();
+    const currentIgnoreHash = await computeIgnoreHash(rootDir);
+
+    let effectiveFilesToScan = options.filesToScan;
+    if (!effectiveFilesToScan && !options.full && lastScanStatus === "completed") {
+      const lastGitCommit = db.getMetadata("lastGitCommit");
+      const lastIgnoreHash = db.getMetadata("ignoreHash");
+      if (
+        lastGitCommit &&
+        /^[a-f0-9]{40}$/i.test(lastGitCommit) &&
+        lastIgnoreHash === currentIgnoreHash
+      ) {
+        try {
+          const { changedFiles, diffFailed } = await collectGitChangedFiles(
+            rootDir,
+            resolvedRootDir,
+            lastGitCommit,
+          );
+          if (!diffFailed) {
+            effectiveFilesToScan = changedFiles;
+          }
+        } catch {
+          // Fall back to full walk if git acceleration fails
+        }
+      }
+    }
+
+    const seenRealPaths = new Set<string>();
+    const seenPaths = new Set<string>();
+    if (effectiveFilesToScan) {
+      for (const p of fileStatsMap.keys()) {
+        seenPaths.add(p);
+      }
+    }
+    const filesToProcess: { fullPath: string; relativePath: string }[] = [];
+
+    const walkCtx: WalkContext = {
+      rootDir,
+      resolvedRootDir,
+      ig,
+      seenRealPaths,
+      disableGitignore,
+      silent: options.silent,
+      onFile: (fullPath, relativePath) => {
+        if (fileCount >= MAX_FILES) {
+          if (!options.silent) {
+            console.error("File limit exceeded. Spelunk supports a maximum of 50,000 files.");
+          }
+          return false;
+        }
+        fileCount++;
+        seenPaths.add(relativePath);
+        filesToProcess.push({ fullPath, relativePath });
+        return true;
+      },
+    };
+
     if (effectiveFilesToScan) {
       for (const p of effectiveFilesToScan) {
         const full = path.resolve(rootDir, p);
@@ -527,6 +575,7 @@ export async function scanDirectory(options: ScanOptions): Promise<{
         try {
           const lstat = fs.lstatSync(full);
           if (lstat.isSymbolicLink()) continue;
+          if (!lstat.isFile()) continue;
           if (!isPathContained(resolvedRootDir, full)) continue;
           fileCount++;
           filesToProcess.push({ fullPath: full, relativePath: rel });
@@ -579,8 +628,12 @@ export async function scanDirectory(options: ScanOptions): Promise<{
     }
     await Promise.all(workers);
 
-    if (recordsToUpsert.length > 0) {
-      db.upsertFiles(recordsToUpsert);
+    if (recordsToUpsert.length > 0 || metadataOnlyUpdates.length > 0) {
+      db.upsertFiles(
+        metadataOnlyUpdates.length > 0
+          ? [...recordsToUpsert, ...metadataOnlyUpdates]
+          : recordsToUpsert,
+      );
     }
 
     // Prune stale records
@@ -733,6 +786,7 @@ export async function scanDirectory(options: ScanOptions): Promise<{
     const memoryUsageMb = process.memoryUsage().heapUsed / 1024 / 1024;
 
     db.pruneStaleImports();
+    scanSucceeded = true;
     return {
       fileCount,
       parsedCount,
@@ -749,7 +803,7 @@ export async function scanDirectory(options: ScanOptions): Promise<{
     process.off("SIGINT", sigHandler);
     process.off("SIGTERM", sigHandler);
     try {
-      db.setMetadata("scanStatus", "completed");
+      db.setMetadata("scanStatus", scanSucceeded ? "completed" : "failed");
     } catch {
       // ignore
     }
@@ -829,15 +883,12 @@ export async function isUpToDate(options: {
           if (filesSet) {
             const { stdout: diffOut } = await execFilePromise(
               "git",
-              ["diff", "--name-only", safeLastCommit, "HEAD"],
+              ["-c", "core.quotepath=false", "diff", "--name-only", "-z", safeLastCommit, "HEAD"],
               {
                 cwd: rootDir,
               },
             );
-            const diffFiles = diffOut
-              .split("\n")
-              .map((l) => l.trim())
-              .filter(Boolean);
+            const diffFiles = diffOut.split("\0").filter(Boolean);
             for (const df of diffFiles) {
               if (filesSet.has(df)) {
                 return {
@@ -854,55 +905,55 @@ export async function isUpToDate(options: {
           }
         }
 
-        const { stdout: statusOut } = await execFilePromise("git", ["status", "--porcelain"], {
-          cwd: rootDir,
-        });
-        const cleanStatusOut = statusOut.trimEnd();
-        if (cleanStatusOut.length > 0) {
+        const { stdout: statusOut } = await execFilePromise(
+          "git",
+          ["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+          {
+            cwd: rootDir,
+          },
+        );
+        const entries = parseGitStatusZ(statusOut);
+        if (entries.length > 0) {
           const { stdout: gitRootOut } = await execFilePromise(
             "git",
             ["rev-parse", "--show-toplevel"],
             { cwd: rootDir },
           );
           const gitRoot = gitRootOut.trim();
-          const lines = cleanStatusOut.split(/\r?\n/).filter((l) => l.length >= 4);
-          for (const line of lines) {
-            const status = line.substring(0, 2);
-            const gitRelPath = line.substring(3).trim().replace(/^"|"$/g, "");
-            const absPath = path.resolve(gitRoot, gitRelPath);
-            const relPath = path.relative(rootDir, absPath).replace(/\\/g, "/");
+          const resolvedRootDir = await fs.promises.realpath(rootDir).catch(() => rootDir);
 
-            if (!isPathContained(rootDir, absPath)) continue;
-            if (ig.ignores(relPath)) continue;
-            if (filesSet && !filesSet.has(relPath)) continue;
+          for (const entry of entries) {
+            const candidatePaths = entry.origPath ? [entry.path, entry.origPath] : [entry.path];
+            for (const gitRelPath of candidatePaths) {
+              const absPath = path.resolve(gitRoot, gitRelPath);
+              if (!isPathContained(resolvedRootDir, absPath)) continue;
+              const relPath = path.relative(resolvedRootDir, absPath).replace(/\\/g, "/");
+              if (!relPath || relPath === ".spelunk" || relPath.startsWith(".spelunk/")) continue;
+              if (ig.ignores(relPath)) continue;
+              if (filesSet && !filesSet.has(relPath)) continue;
 
-            // If the file is modified or deleted or renamed
-            if (
-              status.startsWith("M") ||
-              status.endsWith("M") ||
-              status.startsWith("D") ||
-              status.endsWith("D") ||
-              status.startsWith("R")
-            ) {
-              return {
-                upToDate: false,
-                reason: `Git status reports file change: ${relPath} (${status})`,
-              };
-            }
-
-            // If the file is untracked
-            if (status === "??") {
-              const cached = dbFiles.get(relPath);
-              if (!cached) {
-                return { upToDate: false, reason: `New untracked file detected: ${relPath}` };
+              // If the file is modified, deleted, renamed, added, copied, type-changed, or unmerged
+              if (/[MDRACTU]/.test(entry.status)) {
+                return {
+                  upToDate: false,
+                  reason: `Git status reports file change: ${relPath} (${entry.status})`,
+                };
               }
-              try {
-                const stat = fs.statSync(absPath);
-                if (stat.size !== cached.size || stat.mtime.getTime() !== cached.mtime) {
-                  return { upToDate: false, reason: `Untracked file modified: ${relPath}` };
+
+              // If the file is untracked
+              if (entry.status === "??") {
+                const cached = dbFiles.get(relPath);
+                if (!cached) {
+                  return { upToDate: false, reason: `New untracked file detected: ${relPath}` };
                 }
-              } catch {
-                return { upToDate: false, reason: `Error reading untracked file: ${relPath}` };
+                try {
+                  const stat = fs.statSync(absPath);
+                  if (stat.size !== cached.size || stat.mtime.getTime() !== cached.mtime) {
+                    return { upToDate: false, reason: `Untracked file modified: ${relPath}` };
+                  }
+                } catch {
+                  return { upToDate: false, reason: `Error reading untracked file: ${relPath}` };
+                }
               }
             }
           }
