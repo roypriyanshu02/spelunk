@@ -246,4 +246,36 @@ describe("Query functions", () => {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("runOutline resolves relative paths against rootDir metadata when different from process.cwd()", async () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "spelunk-rootdir-"));
+    const tmpDbPath = path.join(tmpDir, ".spelunk", "data.db");
+
+    try {
+      mkdirSync(path.dirname(tmpDbPath), { recursive: true });
+      const localDb = new SpelunkDB(tmpDbPath);
+      try {
+        localDb.setMetadata("rootDir", tmpDir);
+        localDb.upsertFiles([
+          {
+            path: "mod.ts",
+            parsed: true,
+            hash: "h-mod",
+            exports: ["foo"],
+            imports: [],
+          },
+        ]);
+      } finally {
+        localDb.close();
+      }
+
+      const res = await runOutline("mod.ts", tmpDbPath);
+      expect(res.files).toHaveLength(1);
+      expect(res.files[0].path).toBe("mod.ts");
+
+      await expect(runOutline("../outside.ts", tmpDbPath)).rejects.toThrow("Access denied");
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

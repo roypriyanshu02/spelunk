@@ -19,7 +19,7 @@ async function withDB<T>(dbPath: string, fn: (db: SpelunkDB) => Promise<T> | T):
 
 function resolveRelativePath(db: SpelunkDB, targetPath: string): string {
   const rootDir = db.getMetadata("rootDir") || process.cwd();
-  const absoluteTarget = path.resolve(targetPath);
+  const absoluteTarget = path.resolve(rootDir, targetPath);
   const relative = path.relative(rootDir, absoluteTarget).replace(/\\/g, "/");
   if (!isPathContained(rootDir, absoluteTarget)) {
     throw new Error(`Access denied: Target path '${targetPath}' escapes the workspace root.`);
