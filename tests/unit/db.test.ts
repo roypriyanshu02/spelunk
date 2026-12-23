@@ -1,6 +1,6 @@
 import { expect, test, describe, beforeEach, afterEach } from "vitest";
 import { SpelunkDB, type FileRecord } from "@core";
-import { rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 const TEST_DB = ".spelunk.test.db";
 
@@ -357,5 +357,101 @@ describe("SpelunkDB", () => {
 
     expect(db.getImportersByRawSpecifier(["pkg\\sub_mod%1"])).toEqual(["src/a.ts"]);
     expect(db.getImportersByRawSpecifier(["sub_mod"])).toEqual(["src/a.ts"]);
+  });
+
+  test("should escape LIKE wildcards in short search queries", () => {
+    db.upsertFiles([
+      {
+        path: "src/plain.ts",
+        parsed: true,
+        hash: "h1",
+        exports: ["plainExport"],
+        imports: ["fs"],
+      },
+    ]);
+
+    expect(db.search("%").total_count).toBe(0);
+    expect(db.search("%").items).toEqual([]);
+    expect(db.search("_").total_count).toBe(0);
+    expect(db.search("_").items).toEqual([]);
+
+    db.upsertFiles([
+      {
+        path: "src/50%off.ts",
+        parsed: true,
+        hash: "h2",
+        exports: ["my_var"],
+        imports: [],
+      },
+    ]);
+
+    const pctRes = db.search("%");
+    expect(pctRes.total_count).toBe(1);
+    expect(pctRes.items.map((f) => f.path)).toEqual(["src/50%off.ts"]);
+
+    const underRes = db.search("_");
+    expect(underRes.total_count).toBe(1);
+    expect(underRes.items.map((f) => f.path)).toEqual(["src/50%off.ts"]);
+  });
+
+  test("should traverse dependencies with commas in filenames without dropping nodes", () => {
+    db.upsertFiles([
+      { path: "c.ts", parsed: true, hash: "hc", exports: [], imports: ["./a,b"] },
+      { path: "a,b.ts", parsed: true, hash: "hab", exports: [], imports: ["./b"] },
+      { path: "b.ts", parsed: true, hash: "hb", exports: [], imports: [] },
+    ]);
+    db.updateFilesImports(
+      new Map([
+        ["c.ts", ["a,b.ts"]],
+        ["a,b.ts", ["b.ts"]],
+      ]),
+    );
+
+    const outRes = db.getDependencies("c.ts", "out", 10, 50, 0);
+    expect(outRes.total_count).toBe(2);
+    expect(outRes.items.map((d) => ({ path: d.path, rank: d.rank }))).toEqual([
+      { path: "a,b.ts", rank: 1 },
+      { path: "b.ts", rank: 2 },
+    ]);
+
+    const inRes = db.getDependencies("b.ts", "in", 10, 50, 0);
+    expect(inRes.total_count).toBe(2);
+    expect(inRes.items.map((d) => ({ path: d.path, rank: d.rank }))).toEqual([
+      { path: "a,b.ts", rank: 1 },
+      { path: "c.ts", rank: 2 },
+    ]);
+  });
+
+  test("should recover from corrupt DB even when stale -wal and -shm files exist", () => {
+    const corruptDb = ".spelunk.corrupt.test.db";
+    for (const f of [corruptDb, `${corruptDb}-wal`, `${corruptDb}-shm`]) {
+      rmSync(f, { force: true });
+    }
+
+    try {
+      writeFileSync(corruptDb, "corrupted database content");
+      writeFileSync(`${corruptDb}-wal`, "stale wal content");
+      writeFileSync(`${corruptDb}-shm`, "stale shm content");
+
+      const dbNew = new SpelunkDB(corruptDb);
+      try {
+        expect(dbNew.getAllFiles()).toEqual([]);
+        if (existsSync(`${corruptDb}-wal`)) {
+          expect(readFileSync(`${corruptDb}-wal`, "utf8")).not.toBe("stale wal content");
+        }
+        if (existsSync(`${corruptDb}-shm`)) {
+          expect(readFileSync(`${corruptDb}-shm`, "utf8")).not.toBe("stale shm content");
+        }
+      } finally {
+        dbNew.close();
+      }
+
+      expect(existsSync(`${corruptDb}-wal`)).toBe(false);
+      expect(existsSync(`${corruptDb}-shm`)).toBe(false);
+    } finally {
+      for (const f of [corruptDb, `${corruptDb}-wal`, `${corruptDb}-shm`]) {
+        rmSync(f, { force: true });
+      }
+    }
   });
 });

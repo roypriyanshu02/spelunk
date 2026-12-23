@@ -57,21 +57,33 @@ export class SpelunkDB {
     const dir = path.dirname(dbPath);
     fs.mkdirSync(dir, { recursive: true });
 
+    const applyPragmas = (db: DatabaseSync) => {
+      db.exec("PRAGMA journal_mode = WAL;");
+      db.exec("PRAGMA busy_timeout = 5000;");
+      db.exec("PRAGMA synchronous = NORMAL;");
+      db.exec("PRAGMA temp_store = MEMORY;");
+      db.exec("PRAGMA cache_size = -2000;");
+      db.exec("PRAGMA foreign_keys = ON;");
+    };
+
+    let db: DatabaseSync | undefined;
     try {
-      this.db = new DatabaseSync(dbPath);
+      db = new DatabaseSync(dbPath);
+      applyPragmas(db);
     } catch (err: any) {
       console.warn(`[spelunk] Failed to open database at ${dbPath}: ${err.message}. Recreating...`);
       try {
-        fs.unlinkSync(dbPath);
+        db?.close();
       } catch {}
-      this.db = new DatabaseSync(dbPath);
+      for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+        try {
+          fs.unlinkSync(file);
+        } catch {}
+      }
+      db = new DatabaseSync(dbPath);
+      applyPragmas(db);
     }
-    this.db.exec("PRAGMA journal_mode = WAL;");
-    this.db.exec("PRAGMA busy_timeout = 5000;");
-    this.db.exec("PRAGMA synchronous = NORMAL;");
-    this.db.exec("PRAGMA temp_store = MEMORY;");
-    this.db.exec("PRAGMA cache_size = -2000;");
-    this.db.exec("PRAGMA foreign_keys = ON;");
+    this.db = db;
     this.init();
 
     this.upsertStmt = this.db.prepare(`
@@ -111,33 +123,33 @@ export class SpelunkDB {
     this.searchLikeStmt = this.db.prepare(`
       SELECT path, parsed, reason, hash, exports, imports, symbols, summary, summary_hash, mtime, size
       FROM files
-      WHERE path LIKE $likeQuery 
-         OR EXISTS (SELECT 1 FROM file_exports WHERE file_path = files.path AND name LIKE $likeQuery)
-         OR EXISTS (SELECT 1 FROM file_raw_imports WHERE file_path = files.path AND name LIKE $likeQuery)
+      WHERE path LIKE $likeQuery ESCAPE '\\'
+         OR EXISTS (SELECT 1 FROM file_exports WHERE file_path = files.path AND name LIKE $likeQuery ESCAPE '\\')
+         OR EXISTS (SELECT 1 FROM file_raw_imports WHERE file_path = files.path AND name LIKE $likeQuery ESCAPE '\\')
       LIMIT $limit OFFSET $offset;
     `);
     this.searchLikeCountStmt = this.db.prepare(`
       SELECT COUNT(*) as count
       FROM files
-      WHERE path LIKE $likeQuery 
-         OR EXISTS (SELECT 1 FROM file_exports WHERE file_path = files.path AND name LIKE $likeQuery)
-         OR EXISTS (SELECT 1 FROM file_raw_imports WHERE file_path = files.path AND name LIKE $likeQuery);
+      WHERE path LIKE $likeQuery ESCAPE '\\'
+         OR EXISTS (SELECT 1 FROM file_exports WHERE file_path = files.path AND name LIKE $likeQuery ESCAPE '\\')
+         OR EXISTS (SELECT 1 FROM file_raw_imports WHERE file_path = files.path AND name LIKE $likeQuery ESCAPE '\\');
     `);
     this.deleteStmt = this.db.prepare(`
       DELETE FROM files WHERE path = ?;
     `);
     this.depsOutStmt = this.db.prepare(`
       WITH RECURSIVE dependency_chain(path, depth, path_str) AS (
-        SELECT imported_path, 1, ',' || imported_path || ','
+        SELECT imported_path, 1, char(31) || imported_path || char(31)
         FROM file_imports
         WHERE file_path = $target
         
         UNION
         
-        SELECT i.imported_path, dc.depth + 1, dc.path_str || i.imported_path || ','
+        SELECT i.imported_path, dc.depth + 1, dc.path_str || i.imported_path || char(31)
         FROM file_imports i
         JOIN dependency_chain dc ON i.file_path = dc.path
-        WHERE dc.depth < $maxDepth AND instr(dc.path_str, ',' || i.imported_path || ',') = 0
+        WHERE dc.depth < $maxDepth AND instr(dc.path_str, char(31) || i.imported_path || char(31)) = 0
       )
       SELECT f.path, f.parsed, f.reason, f.hash, f.exports, f.imports, f.symbols, f.summary, f.summary_hash, f.mtime, f.size, MIN(dc.depth) as rank
       FROM dependency_chain dc
@@ -148,31 +160,31 @@ export class SpelunkDB {
     `);
     this.depsOutCountStmt = this.db.prepare(`
       WITH RECURSIVE dependency_chain(path, depth, path_str) AS (
-        SELECT imported_path, 1, ',' || imported_path || ','
+        SELECT imported_path, 1, char(31) || imported_path || char(31)
         FROM file_imports
         WHERE file_path = $target
         
         UNION
         
-        SELECT i.imported_path, dc.depth + 1, dc.path_str || i.imported_path || ','
+        SELECT i.imported_path, dc.depth + 1, dc.path_str || i.imported_path || char(31)
         FROM file_imports i
         JOIN dependency_chain dc ON i.file_path = dc.path
-        WHERE dc.depth < $maxDepth AND instr(dc.path_str, ',' || i.imported_path || ',') = 0
+        WHERE dc.depth < $maxDepth AND instr(dc.path_str, char(31) || i.imported_path || char(31)) = 0
       )
       SELECT COUNT(DISTINCT path) as count FROM dependency_chain;
     `);
     this.depsInStmt = this.db.prepare(`
       WITH RECURSIVE dependency_chain(path, depth, path_str) AS (
-        SELECT file_path, 1, ',' || file_path || ','
+        SELECT file_path, 1, char(31) || file_path || char(31)
         FROM file_imports
         WHERE imported_path = $target
         
         UNION
         
-        SELECT i.file_path, dc.depth + 1, dc.path_str || i.file_path || ','
+        SELECT i.file_path, dc.depth + 1, dc.path_str || i.file_path || char(31)
         FROM file_imports i
         JOIN dependency_chain dc ON i.imported_path = dc.path
-        WHERE dc.depth < $maxDepth AND instr(dc.path_str, ',' || i.file_path || ',') = 0
+        WHERE dc.depth < $maxDepth AND instr(dc.path_str, char(31) || i.file_path || char(31)) = 0
       )
       SELECT f.path, f.parsed, f.reason, f.hash, f.exports, f.imports, f.symbols, f.summary, f.summary_hash, f.mtime, f.size, MIN(dc.depth) as rank
       FROM dependency_chain dc
@@ -183,16 +195,16 @@ export class SpelunkDB {
     `);
     this.depsInCountStmt = this.db.prepare(`
       WITH RECURSIVE dependency_chain(path, depth, path_str) AS (
-        SELECT file_path, 1, ',' || file_path || ','
+        SELECT file_path, 1, char(31) || file_path || char(31)
         FROM file_imports
         WHERE imported_path = $target
         
         UNION
         
-        SELECT i.file_path, dc.depth + 1, dc.path_str || i.file_path || ','
+        SELECT i.file_path, dc.depth + 1, dc.path_str || i.file_path || char(31)
         FROM file_imports i
         JOIN dependency_chain dc ON i.imported_path = dc.path
-        WHERE dc.depth < $maxDepth AND instr(dc.path_str, ',' || i.file_path || ',') = 0
+        WHERE dc.depth < $maxDepth AND instr(dc.path_str, char(31) || i.file_path || char(31)) = 0
       )
       SELECT COUNT(DISTINCT path) as count FROM dependency_chain;
     `);
@@ -447,7 +459,8 @@ export class SpelunkDB {
     const tokens = query.trim().split(/\s+/).filter(Boolean);
     const escapedTokens = tokens.map((t) => `"${t.replace(/"/g, '""')}"`);
     const ftsQuery = escapedTokens.length > 0 ? escapedTokens.join(" ") : `""`;
-    const likeQuery = `%${query}%`;
+    const escapedLike = query.replace(/[\\%_]/g, "\\$&");
+    const likeQuery = `%${escapedLike}%`;
 
     let rows: any[];
     let total_count = 0;
